@@ -1,4 +1,4 @@
-// options.js — 完整设置页。
+// options.js — 完整设置页（仅通过 storage.onChanged 同步公开状态，不向站点标签页发送密钥）。
 
 (async function () {
   const $ = (id) => document.getElementById(id);
@@ -12,6 +12,7 @@
     baseUrl: $('baseUrl'),
     model: $('model'),
     targetLang: $('targetLang'),
+    autoFallbackToGoogle: $('autoFallbackToGoogle'),
     showOriginal: $('showOriginal'),
     showTranslation: $('showTranslation'),
     fontSize: $('fontSize'),
@@ -32,13 +33,16 @@
   const settings = await getSettings();
 
   els.enabled.checked = settings.enabled;
-  els.mode.value = settings.mode || 'legacy';
-  els.xArticleAuto.checked = settings.xArticleAutoTranslate !== false;
+  els.mode.value = settings.mode || 'off';
+  els.xArticleAuto.checked = Boolean(settings.xArticleAutoTranslate);
   els.provider.value = settings.provider;
   els.apiKey.value = settings.apiKey || '';
   els.baseUrl.value = settings.baseUrl || '';
   els.model.value = settings.model || '';
   els.targetLang.value = settings.targetLang;
+  if (els.autoFallbackToGoogle) {
+    els.autoFallbackToGoogle.checked = Boolean(settings.autoFallbackToGoogle);
+  }
   els.showOriginal.checked = settings.showOriginal;
   els.showTranslation.checked = settings.showTranslation;
   els.fontSize.value = settings.fontSize;
@@ -66,10 +70,12 @@
   });
 
   function collect() {
+    const parsedBottom = parseInt(els.bottomOffset.value, 10);
     const patch = {
       enabled: els.enabled.checked,
       mode: els.mode.value,
       xArticleAutoTranslate: els.xArticleAuto.checked,
+      autoFallbackToGoogle: els.autoFallbackToGoogle ? els.autoFallbackToGoogle.checked : false,
       provider: els.provider.value,
       apiKey: els.apiKey.value.trim(),
       baseUrl: els.baseUrl.value.trim(),
@@ -77,41 +83,74 @@
       targetLang: els.targetLang.value,
       showOriginal: els.showOriginal.checked,
       showTranslation: els.showTranslation.checked,
-      fontSize: parseInt(els.fontSize.value, 10),
+      fontSize: clampNumber(parseInt(els.fontSize.value, 10), 14, 36, DEFAULTS.fontSize),
       originalColor: els.originalColor.value,
       translationColor: els.translationColor.value,
-      backgroundOpacity: parseInt(els.backgroundOpacity.value, 10) / 100,
-      bottomOffset: parseInt(els.bottomOffset.value, 10) || 8
+      backgroundOpacity: clampNumber(parseInt(els.backgroundOpacity.value, 10) / 100, 0, 1, DEFAULTS.backgroundOpacity),
+      bottomOffset: Number.isFinite(parsedBottom)
+        ? clampNumber(parsedBottom, 0, 200, DEFAULTS.bottomOffset)
+        : DEFAULTS.bottomOffset
     };
     if (patch.mode === 'off') patch.enabled = false;
     if (patch.provider !== 'custom') {
       const p = PROVIDERS[patch.provider];
       patch.baseUrl = p.baseUrl;
-      patch.model = p.model;
+      if (!patch.model) patch.model = p.model;
     }
     return patch;
+  }
+
+  async function ensurePermissionForCustom(patch) {
+    if (patch.provider !== 'custom') return { ok: true };
+    const origin = normalizeEndpointOrigin(patch.baseUrl);
+    if (!origin) {
+      return { ok: false, error: '自定义 API 地址无效（仅允许 HTTPS 或 localhost/127.0.0.1 HTTP）' };
+    }
+    const granted = await chrome.permissions.request({ origins: [origin + '/*'] });
+    if (!granted) {
+      return { ok: false, error: '已拒绝自定义主机权限: ' + origin };
+    }
+    return { ok: true };
   }
 
   const savedEl = $('saved');
   $('save').addEventListener('click', async () => {
     const patch = collect();
+    const perm = await ensurePermissionForCustom(patch);
+    if (!perm.ok) {
+      savedEl.textContent = perm.error;
+      savedEl.style.color = '#ffb3b3';
+      return;
+    }
     await saveSettings(patch);
     savedEl.textContent = '已保存 ✓';
+    savedEl.style.color = '#8fd89f';
     setTimeout(() => { savedEl.textContent = ''; }, 2000);
-    notifyTabs(patch);
   });
 
   const testResultEl = $('testResult');
   $('test').addEventListener('click', async () => {
-    // 先保存，测试使用最新配置
-    const patch = collect();
-    await saveSettings(patch);
+    // 测试仅使用内存草稿，不先保存，避免测试失败或限流污染已保存的首选引擎。
+    const draft = collect();
+    const perm = await ensurePermissionForCustom(draft);
+    if (!perm.ok) {
+      testResultEl.textContent = '失败: ' + perm.error;
+      testResultEl.style.color = '#ffb3b3';
+      return;
+    }
     testResultEl.textContent = '测试中…';
     testResultEl.style.color = '#9a9a9a';
     try {
-      const resp = await chrome.runtime.sendMessage({ type: 'TEST_TRANSLATE', text: 'Hello, how are you doing today?' });
+      const resp = await chrome.runtime.sendMessage({
+        type: 'TEST_TRANSLATE',
+        text: 'Hello, how are you doing today?',
+        draft
+      });
       if (resp && resp.ok) {
-        testResultEl.textContent = '成功: ' + resp.translated;
+        const suffix = resp.provider && resp.provider.fellBack
+          ? `（原引擎 ${resp.provider.requestedProviderId} 因 ${resp.provider.fallbackReason} 回退至 ${resp.provider.effectiveProviderId}）`
+          : '';
+        testResultEl.textContent = '成功: ' + resp.translated + suffix;
         testResultEl.style.color = '#8fd89f';
       } else {
         testResultEl.textContent = '失败: ' + (resp && resp.error || '未知错误');
@@ -122,15 +161,4 @@
       testResultEl.style.color = '#ffb3b3';
     }
   });
-
-  async function notifyTabs(patch) {
-    try {
-      const tabs = await chrome.tabs.query({});
-      for (const t of tabs) {
-        if (t.id != null && t.url && t.url.includes('youtube.com')) {
-          chrome.tabs.sendMessage(t.id, { type: 'SETTINGS_UPDATED', settings: patch }).catch(() => {});
-        }
-      }
-    } catch (e) { /* ignore */ }
-  }
 })();

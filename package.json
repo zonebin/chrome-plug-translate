@@ -13,10 +13,11 @@
     "build:check": "node tooling/check-build-determinism.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint eslint.config.mjs tooling src/contracts test/support",
-    "test": "vitest run",
+    "test": "vitest run test/support test/trusted/cache test/trusted/translation",
+    "test:node": "node --test test/trusted/security/*.test.mjs test/youtube/*.test.mjs test/x/*.test.mjs test/ui/*.test.mjs test/live/*.test.mjs",
     "test:watch": "vitest",
     "test:regression": "node tooling/extension-regression.mjs",
-    "verify": "npm run build:check && npm run typecheck && npm run lint && npm test"
+    "verify": "npm run build:check && npm run typecheck && npm run lint && npm test && npm run test:node"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

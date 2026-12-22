@@ -1,4 +1,4 @@
-import { object } from "./validation.js";
+import { nullable, object, optional, string } from "./validation.js";
 import type { Infer } from "./validation.js";
 import {
   IdentifierSchema,
@@ -24,9 +24,11 @@ export const CacheKeyPartsSchema = object({
   content: ContentRefSchema,
   segmentId: IdentifierSchema,
   sourceTextHash: Sha256Schema,
+  sourceLanguage: optional(nullable(LanguageTagSchema)),
   targetLanguage: LanguageTagSchema,
   providerId: IdentifierSchema,
   modelId: IdentifierSchema,
+  endpointOrigin: optional(nullable(string({ minLength: 1, maxLength: 256 }))),
   promptVersion: IdentifierSchema,
 });
 

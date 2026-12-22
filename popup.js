@@ -1,7 +1,8 @@
-// popup.js — 快速开关与快捷设置。
+// popup.js — 快速开关与快捷设置（通过 storage.onChanged 同步，不向站点标签页发送密钥）。
 
 (async function () {
   const toggleEl = document.getElementById('toggle');
+  const xArticleAutoEl = document.getElementById('xArticleAuto');
   const statusEl = document.getElementById('status');
   const providerEl = document.getElementById('provider');
   const apiKeyEl = document.getElementById('apiKey');
@@ -17,10 +18,12 @@
 
   const settings = await getSettings();
   toggleEl.checked = settings.enabled;
+  if (xArticleAutoEl) xArticleAutoEl.checked = Boolean(settings.xArticleAutoTranslate);
   providerEl.value = settings.provider;
   apiKeyEl.value = settings.apiKey || '';
   targetLangEl.value = settings.targetLang;
   modeEl.value = settings.mode || 'legacy';
+  setStatus(settings.enabled ? '已开启' : '已关闭', false);
 
   function setStatus(msg, isErr) {
     statusEl.textContent = msg || '';
@@ -38,10 +41,15 @@
     }
     await saveSettings(patch);
     setStatus(enabled ? '已开启' : '已关闭', false);
-    try {
-      await notifyTabSettings(patch);
-    } catch (e) { /* tab 可能不存在 */ }
   });
+
+  if (xArticleAutoEl) {
+    xArticleAutoEl.addEventListener('change', async () => {
+      const enabled = xArticleAutoEl.checked;
+      await saveSettings({ xArticleAutoTranslate: enabled });
+      setStatus(enabled ? 'X 长文自动翻译已开启' : 'X 长文自动翻译已关闭', false);
+    });
+  }
 
   document.getElementById('save').addEventListener('click', async () => {
     const patch = {
@@ -50,6 +58,7 @@
       targetLang: targetLangEl.value,
       mode: modeEl.value
     };
+    if (xArticleAutoEl) patch.xArticleAutoTranslate = xArticleAutoEl.checked;
     if (patch.mode === 'off') patch.enabled = false;
     const p = PROVIDERS[patch.provider] || {};
     if (patch.provider !== 'custom') {
@@ -58,28 +67,9 @@
     }
     await saveSettings(patch);
     setStatus('已保存', false);
-    await notifyTabSettings(patch);
   });
 
   document.getElementById('openOptions').addEventListener('click', () => {
     chrome.runtime.openOptionsPage();
   });
-
-  async function notifyTab(enabled) {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab && tab.id != null && tab.url && tab.url.includes('youtube.com')) {
-      try {
-        await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE', enabled });
-      } catch (e) { /* ignore */ }
-    }
-  }
-
-  async function notifyTabSettings(patch) {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab && tab.id != null && tab.url && tab.url.includes('youtube.com')) {
-      try {
-        await chrome.tabs.sendMessage(tab.id, { type: 'SETTINGS_UPDATED', settings: patch });
-      } catch (e) { /* ignore */ }
-    }
-  }
 })();

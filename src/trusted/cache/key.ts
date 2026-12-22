@@ -24,9 +24,11 @@ export const canonicalizeCacheParts = (parts: CacheKeyParts): string =>
     parts.content.sourceHash,
     parts.segmentId,
     parts.sourceTextHash,
+    parts.sourceLanguage ?? null,
     parts.targetLanguage,
     parts.providerId,
     parts.modelId,
+    parts.endpointOrigin ?? null,
     parts.promptVersion,
   ]);
 
@@ -80,7 +82,9 @@ export const sameCacheParts = (
   left.content.sourceHash === right.content.sourceHash &&
   left.segmentId === right.segmentId &&
   left.sourceTextHash === right.sourceTextHash &&
+  (left.sourceLanguage ?? null) === (right.sourceLanguage ?? null) &&
   left.targetLanguage === right.targetLanguage &&
   left.providerId === right.providerId &&
   left.modelId === right.modelId &&
+  (left.endpointOrigin ?? null) === (right.endpointOrigin ?? null) &&
   left.promptVersion === right.promptVersion;

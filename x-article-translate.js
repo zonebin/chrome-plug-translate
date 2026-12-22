@@ -1,6 +1,4 @@
-// x-article-translate.js — X 长文逐段英译中。
-// 监听文章容器变化：识别英文段落，调用后台翻译引擎，
-// 并把中文译文插入到对应英文段落下方。
+// x-article-translate.js — X 长文逐段翻译（带会话取消、版本校验、有界缓存与可重试错误状态）。
 
 (function () {
   'use strict';
@@ -15,48 +13,94 @@
   const FLAG_ATTR = 'data-x-translate-text';
   const NODE_ATTR = 'data-x-translate-node';
   const NODE_CLASS = 'x-translate-node';
+  const STATUS_ATTR = 'data-x-translate-status';
   const QUEUE_INTERVAL_MS = 220;
   const NODE_CHECK_INTERVAL_MS = 4000;
   const MAX_TEXT_LENGTH = 12000;
   const REQUEST_CHUNK_LENGTH = 1800;
+  const MAX_CACHE_ENTRIES = 200;
 
   let settings = null;
   let watching = false;
   let nodeCheckTimer = null;
   let queueTimer = null;
   let inFlight = false;
+  let sessionGen = 0;
   let blockIdCounter = 0;
   const pendingQueue = new Map();
-  const translationCache = new Map();
+  const translationCache = new Map(); // cacheKey -> translated (LRU via Map insertion order)
 
   const observer = new MutationObserver(() => {
     if (!settings || !settings.xArticleAutoTranslate) return;
     scanArticle();
   });
 
+  function sanitizePublicSettings(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      xArticleAutoTranslate: Boolean(src.xArticleAutoTranslate),
+      targetLang: typeof src.targetLang === 'string' && src.targetLang ? src.targetLang : '简体中文',
+      provider: typeof src.provider === 'string' && src.provider ? src.provider : 'google',
+      model: typeof src.model === 'string' ? src.model : ''
+    };
+  }
+
+  function settingsSignature(s) {
+    if (!s) return '';
+    return `${s.targetLang}|${s.provider}|${s.model}`;
+  }
+
+  function makeCacheKey(text, s) {
+    return `${settingsSignature(s)}\n${text}`;
+  }
+
+  function cacheGet(key) {
+    if (!translationCache.has(key)) return null;
+    const val = translationCache.get(key);
+    translationCache.delete(key);
+    translationCache.set(key, val);
+    return val;
+  }
+
+  function cacheSet(key, val) {
+    if (translationCache.has(key)) translationCache.delete(key);
+    translationCache.set(key, val);
+    while (translationCache.size > MAX_CACHE_ENTRIES) {
+      const oldest = translationCache.keys().next().value;
+      translationCache.delete(oldest);
+    }
+  }
+
   readSettings();
 
   function readSettings() {
-    settings = { xArticleAutoTranslate: true };
     chrome.storage.local.get('settings').then((data) => {
-      settings = Object.assign({ xArticleAutoTranslate: true }, data.settings || {});
-      if (settings.xArticleAutoTranslate) {
-        watchArticle();
-      } else {
-        teardown();
-      }
-    });
+      applySettings(data && data.settings);
+    }).catch(() => {});
   }
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
-    settings = Object.assign({}, settings || {}, changes.settings.newValue || {});
+    applySettings(changes.settings.newValue);
+  });
+
+  function applySettings(raw) {
+    const prevSig = settingsSignature(settings);
+    const next = sanitizePublicSettings(raw);
+    const nextSig = settingsSignature(next);
+    settings = next;
+
+    if (prevSig && prevSig !== nextSig) {
+      teardown();
+      translationCache.clear();
+    }
+
     if (settings.xArticleAutoTranslate) {
       watchArticle();
     } else {
       teardown();
     }
-  });
+  }
 
   function watchArticle() {
     if (!watching) {
@@ -74,6 +118,7 @@
   }
 
   function teardown() {
+    sessionGen += 1;
     if (watching) {
       observer.disconnect();
       watching = false;
@@ -88,7 +133,13 @@
     }
     pendingQueue.clear();
     inFlight = false;
+    translationCache.clear();
     document.querySelectorAll('[' + NODE_ATTR + '="true"]').forEach((node) => node.remove());
+    document.querySelectorAll('[' + FLAG_ATTR + ']').forEach((node) => node.removeAttribute(FLAG_ATTR));
+  }
+
+  function normalizeText(block) {
+    return (block.textContent || '').replace(/\s+/g, ' ').trim();
   }
 
   function scanArticle() {
@@ -99,10 +150,14 @@
     const blocks = container.querySelectorAll(BLOCK_SELECTOR);
     for (const block of blocks) {
       if (!shouldTranslate(block)) continue;
-      const text = (block.textContent || '').replace(/\s+/g, ' ').trim();
+      const text = normalizeText(block);
       if (!text || text.length > MAX_TEXT_LENGTH) continue;
-      const changed = isTranslatedBlockChanged(block, text);
-      if (block.hasAttribute(FLAG_ATTR) && !changed) continue;
+      const prevFlag = block.getAttribute(FLAG_ATTR);
+      const changed = prevFlag !== null && prevFlag !== text;
+      if (prevFlag !== null && !changed) {
+        repairMarkerPosition(block);
+        continue;
+      }
 
       block.setAttribute(FLAG_ATTR, text);
       if (!block.dataset.xTranslateId) {
@@ -114,17 +169,22 @@
     scheduleFlush();
   }
 
+  function repairMarkerPosition(block) {
+    const id = block.dataset.xTranslateId;
+    if (!id) return;
+    const marker = document.querySelector('[' + NODE_ATTR + '="true"][data-x-owner="' + id + '"]');
+    if (!marker) return;
+    if (block.nextElementSibling !== marker) {
+      block.after(marker);
+    }
+  }
+
   function shouldTranslate(block) {
     if (block.getAttribute('aria-hidden') === 'true') return false;
     if (block.closest('[aria-hidden="true"]')) return false;
     if (block.closest('[contenteditable="true"]')) return false;
     if (block.querySelector('[' + NODE_ATTR + '="true"]')) return false;
     return isEnglishText(block.textContent);
-  }
-
-  function isTranslatedBlockChanged(block, text) {
-    if (!block.hasAttribute(FLAG_ATTR)) return false;
-    return block.getAttribute(FLAG_ATTR) !== text;
   }
 
   function isEnglishText(text) {
@@ -145,6 +205,10 @@
 
   function flushQueue() {
     if (inFlight) return;
+    if (!settings || !settings.xArticleAutoTranslate) {
+      teardown();
+      return;
+    }
     const next = pendingQueue.entries().next();
     if (next.done) {
       clearInterval(queueTimer);
@@ -153,39 +217,64 @@
     }
 
     const [blockId, item] = next.value;
-    if (!item.block.isConnected) {
+    const container = document.querySelector(ARTICLE_CONTAINER_SELECTOR);
+    if (!item.block.isConnected || !container || !container.contains(item.block)) {
       pendingQueue.delete(blockId);
+      removeOwnerMarker(blockId);
       return;
     }
 
+    const gen = sessionGen;
+    const activeSettings = Object.assign({}, settings);
     inFlight = true;
-    translateArticleText(item.text).then((translated) => {
+
+    translateArticleText(item.text, activeSettings, gen).then((translated) => {
+      if (gen !== sessionGen) return;
       pendingQueue.delete(blockId);
       inFlight = false;
 
-      translationCache.set(item.text, translated);
-      insertTranslation(item.block, translated);
-
-      if (!pendingQueue.size) {
-        clearInterval(queueTimer);
-        queueTimer = null;
+      const curContainer = document.querySelector(ARTICLE_CONTAINER_SELECTOR);
+      if (!item.block.isConnected || !curContainer || !curContainer.contains(item.block)) {
+        removeOwnerMarker(blockId);
+        return;
       }
+      if (normalizeText(item.block) !== item.text) {
+        item.block.removeAttribute(FLAG_ATTR);
+        return;
+      }
+
+      cacheSet(makeCacheKey(item.text, activeSettings), translated);
+      insertMarker(item.block, blockId, translated, 'ok');
     }).catch((error) => {
+      if (gen !== sessionGen) return;
       pendingQueue.delete(blockId);
       inFlight = false;
       console.warn('[X 文章翻译]', error);
 
-      if (!pendingQueue.size) {
+      // 失败后不留下永久“已处理”标记，显示可点击重试的状态节点
+      item.block.removeAttribute(FLAG_ATTR);
+      const errMsg = (error && error.message) ? String(error.message).slice(0, 80) : '翻译失败';
+      insertMarker(item.block, blockId, '翻译失败（点击重试）：' + errMsg, 'error', () => {
+        if (!settings || !settings.xArticleAutoTranslate) return;
+        const text = normalizeText(item.block);
+        if (!text) return;
+        item.block.setAttribute(FLAG_ATTR, text);
+        pendingQueue.set(blockId, { block: item.block, text });
+        scheduleFlush();
+      });
+    }).finally(() => {
+      if (gen === sessionGen && !pendingQueue.size && queueTimer) {
         clearInterval(queueTimer);
         queueTimer = null;
       }
     });
   }
 
-  async function translateArticleText(text) {
-    if (translationCache.has(text)) {
-      return translationCache.get(text);
-    }
+  async function translateArticleText(text, activeSettings, gen) {
+    const cacheKey = makeCacheKey(text, activeSettings);
+    const cached = cacheGet(cacheKey);
+    if (cached !== null) return cached;
+
     if (text.length <= REQUEST_CHUNK_LENGTH) {
       return sendTranslateRequest(text);
     }
@@ -193,6 +282,7 @@
     const chunks = splitTranslationText(text, REQUEST_CHUNK_LENGTH);
     const translatedChunks = [];
     for (const chunk of chunks) {
+      if (gen !== sessionGen) throw new Error('已取消');
       translatedChunks.push(await sendTranslateRequest(chunk));
     }
     return translatedChunks.join(' ');
@@ -226,19 +316,45 @@
     return chunks.filter(Boolean);
   }
 
-  function insertTranslation(block, translated) {
+  function removeOwnerMarker(blockId) {
+    document.querySelectorAll('[' + NODE_ATTR + '="true"][data-x-owner="' + blockId + '"]')
+      .forEach((node) => node.remove());
+  }
+
+  function insertMarker(block, blockId, text, status, onRetry) {
     if (!block.isConnected) return;
 
-    const previous = block.nextElementSibling;
-    if (previous && previous.getAttribute(NODE_ATTR) === 'true') {
-      previous.textContent = translated;
-      return;
+    let node = document.querySelector('[' + NODE_ATTR + '="true"][data-x-owner="' + blockId + '"]');
+    if (!node) {
+      node = document.createElement('p');
+      node.setAttribute(NODE_ATTR, 'true');
+      node.setAttribute('data-x-owner', blockId);
+      node.className = NODE_CLASS;
+      block.after(node);
+    } else if (block.nextElementSibling !== node) {
+      block.after(node);
     }
 
-    const node = document.createElement('p');
-    node.setAttribute(NODE_ATTR, 'true');
-    node.className = NODE_CLASS;
-    node.textContent = translated;
-    block.after(node);
+    node.setAttribute(STATUS_ATTR, status);
+    node.textContent = text;
+    node.onclick = null;
+    node.removeAttribute('role');
+    node.removeAttribute('tabindex');
+    node.style.cursor = '';
+
+    if (status === 'error' && typeof onRetry === 'function') {
+      node.setAttribute('role', 'button');
+      node.setAttribute('tabindex', '0');
+      node.style.cursor = 'pointer';
+      node.onclick = onRetry;
+      node.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onRetry();
+        }
+      };
+    } else {
+      node.onkeydown = null;
+    }
   }
 })();

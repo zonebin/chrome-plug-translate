@@ -1,11 +1,11 @@
 import {
   array,
   boolean,
-  enumValue,
   literal,
   nullable,
   number,
   object,
+  optional,
   refine,
   string,
   union,
@@ -13,6 +13,7 @@ import {
 import type { Infer } from "./validation.js";
 import { SafeTranslationErrorSchema } from "./errors.js";
 import { ContentRefSchema } from "./identity.js";
+import { FallbackTriggerCategorySchema } from "./policy.js";
 import {
   CancellationReasonSchema,
   IdentifierSchema,
@@ -31,16 +32,7 @@ export const ProviderDisclosureSchema = refine(
     requestedProviderId: IdentifierSchema,
     effectiveProviderId: IdentifierSchema,
     fellBack: boolean(),
-    fallbackReason: nullable(enumValue([
-      "cancelled",
-      "retryable",
-      "rate-limited",
-      "non-retryable",
-      "configuration",
-      "authentication",
-      "invalid-response",
-      "unknown",
-    ] as const)),
+    fallbackReason: nullable(FallbackTriggerCategorySchema),
   }),
   (value) =>
     value.fellBack
@@ -93,6 +85,7 @@ export const TranslationFailurePayloadSchema = object({
   settingsRevision: NonNegativeIntegerSchema,
   providerId: IdentifierSchema,
   error: SafeTranslationErrorSchema,
+  provider: optional(ProviderDisclosureSchema),
 });
 
 export const TranslationAttemptResultSchema = union([
@@ -105,6 +98,7 @@ export const TranslationAttemptResultSchema = union([
     status: literal("failed"),
     providerId: IdentifierSchema,
     error: SafeTranslationErrorSchema,
+    provider: optional(ProviderDisclosureSchema),
   }),
 ] as const);
 

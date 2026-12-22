@@ -1092,7 +1092,7 @@
   });
 
   (async function boot() {
-    settings = await getSettings();
+    settings = await getPublicSettings();
     mode = settings.mode || 'off';
     enabled = mode !== 'off' && settings.enabled !== false;
     restorePageLayout();
@@ -1128,7 +1128,7 @@
       if (!enabled || mode === 'off') return;
       const el = e.target;
       const tag = (el && el.tagName) || '';
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (el && el.isContentEditable)) return;
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(tag) || (el && (el.isContentEditable || (el.closest && el.closest('[role="button"],[role="menu"],[role="menuitem"]'))))) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key;
       const consume = () => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); };
@@ -1153,7 +1153,52 @@
     checkVideo(true);
   })();
 
+  function applySettingsUpdate(rawSettings) {
+    const prevSig = settings ? `${settings.targetLang}|${settings.provider}|${settings.model}` : '';
+    const safe = toPublicSettings(rawSettings || settings || {});
+    settings = safe;
+    const nextSig = `${safe.targetLang}|${safe.provider}|${safe.model}`;
+    if (prevSig && prevSig !== nextSig) {
+      transCache.clear();
+      failedKeys.clear();
+      cooldownUntil = 0;
+      if (currentVideoId) loadCacheFor(currentVideoId);
+    }
+    mode = safe.mode || 'off';
+    enabled = mode !== 'off' && safe.enabled !== false;
+    failedKeys.clear();
+    cooldownUntil = 0;
+    if (enabled) {
+      if (isVideoPage()) {
+        ensureBottom();
+        if (!sentences.length) acquireAndLoad();
+      }
+    }
+    applyBottomStyles();
+    if (enabled) {
+      safeStart();
+      if (sentences.length) {
+        buildList();
+        lastRenderKey = null;
+        lastActiveKey = null;
+        const curIdx = Math.max(0, currentSentenceIndex());
+        updateBottom(curIdx);
+        highlightActive(curIdx);
+      }
+    } else {
+      stop();
+    }
+    refreshTranslateButton();
+  }
+
   function wireMessages() {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes.settings || !changes.settings.newValue) return;
+      try {
+        applySettingsUpdate(changes.settings.newValue);
+      } catch (e) { /* ignore */ }
+    });
+
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         if (msg && msg.type === 'TOGGLE') {
@@ -1181,32 +1226,7 @@
           }
           sendResponse({ ok: true, enabled });
         } else if (msg && msg.type === 'SETTINGS_UPDATED') {
-          settings = Object.assign({}, settings || {}, msg.settings || {});
-          if (msg.settings && msg.settings.mode != null) mode = msg.settings.mode;
-          enabled = mode !== 'off' && settings.enabled !== false;
-          failedKeys.clear();
-          cooldownUntil = 0;
-          if (enabled) {
-            if (isVideoPage()) {
-              ensureBottom();
-              if (!sentences.length) acquireAndLoad();
-            }
-          }
-          applyBottomStyles();
-          if (enabled) {
-            safeStart();
-            if (sentences.length) {
-              buildList();
-              lastRenderKey = null;
-              lastActiveKey = null;
-              const curIdx = Math.max(0, currentSentenceIndex());
-              updateBottom(curIdx);
-              highlightActive(curIdx);
-            }
-          } else {
-            stop();
-          }
-          refreshTranslateButton();
+          applySettingsUpdate(Object.assign({}, settings || {}, msg.settings || {}));
           sendResponse({ ok: true });
         }
       } catch (e) {
@@ -1332,8 +1352,16 @@
     refreshTranslateButton();
   }
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    } else if (enabled && isVideoPage() && !rafId) {
+      rafId = requestAnimationFrame(loop);
+    }
+  });
+
   function loop() {
-    if (!enabled) { rafId = null; return; }
+    if (!enabled || document.hidden) { rafId = null; return; }
     try {
       scheduleTranslations();
       render();
@@ -1658,13 +1686,21 @@
   }
 
   /* ---------------- 缓存持久化 ---------------- */
+  function cachePrefix(videoId) {
+    const lang = (settings && settings.targetLang) || '简体中文';
+    const prov = (settings && settings.provider) || 'google';
+    const model = (settings && settings.model) || '';
+    return `${videoId}:${lang}:${prov}:${model}:`;
+  }
+
   async function loadCacheFor(videoId) {
     try {
       const data = await chrome.storage.local.get('transcache');
       const cache = data.transcache || {};
+      const prefix = cachePrefix(videoId);
       transCache.clear();
       for (const k in cache) {
-        if (k.indexOf(videoId + ':') === 0) transCache.set(k, cache[k]);
+        if (k.indexOf(prefix) === 0) transCache.set(k, cache[k]);
       }
     } catch (e) { /* ignore */ }
   }
@@ -1703,15 +1739,24 @@
     navTimer = setTimeout(() => checkVideo(false), 900);
   });
 
+  let acquireGen = 0;
+
   async function checkVideo(force) {
     const id = getVideoIdFromUrl();
     if (!id) {
+      acquireGen += 1;
+      acquiring = false;
       currentVideoId = null;
+      cues = [];
+      sentences = [];
+      transCache.clear();
       hideVideoChrome();
       return;
     }
     scheduleMount();
     if (id === currentVideoId && !force) return;
+    acquireGen += 1;
+    acquiring = false;
     currentVideoId = id;
     cues = [];
     sentences = [];
@@ -1725,7 +1770,9 @@
     lastHtml = null;
     failedKeys.clear();
     cooldownUntil = 0;
+    const myGen = acquireGen;
     await loadCacheFor(id);
+    if (myGen !== acquireGen) return;
     if (enabled) acquireAndLoad();
   }
 
@@ -1737,21 +1784,28 @@
 
   async function acquireAndLoad() {
     if (acquiring) return;
+    const myGen = ++acquireGen;
+    const targetVideoId = currentVideoId;
+    if (!targetVideoId) return;
+    const isStale = () => myGen !== acquireGen || currentVideoId !== targetVideoId || getVideoIdFromUrl() !== targetVideoId;
     acquiring = true;
     try {
-      diag('视频 ' + currentVideoId + '：开始获取字幕…', true);
+      diag('视频 ' + targetVideoId + '：开始获取字幕…', true);
 
       // --- Stage 0: 等播放器就绪（document_start 时播放器未渲染）---
       await waitForPlayer(10000);
-      if (currentVideoId !== getVideoIdFromUrl()) return; // 已导航到别的视频
+      if (isStale()) return;
 
       // --- Stage A: nudge 让播放器自己拉字幕（CC 按钮 / toggleSubtitles）---
       // 播放器自己的请求会带有效签名+POT，被 bridge 的 XHR hook 拦截缓存。
       let nudged = await bridgeNudge();
+      if (isStale()) return;
       // nudge 失败重试（最多 3 次，间隔 1s）
       for (let i = 0; i < 3 && !nudged.ok; i++) {
         await sleep(1000);
+        if (isStale()) return;
         nudged = await bridgeNudge();
+        if (isStale()) return;
       }
       diag(nudged.ok ? '已触发播放器请求字幕 (nudge=' + nudged.via + ')' : '播放器 nudge 失败', true);
 
@@ -1759,6 +1813,7 @@
       let intercepted = [];
       if (nudged.ok) {
         intercepted = await waitIntercepted(8000);
+        if (isStale()) return;
         diag('拦截到字幕请求 ' + intercepted.length + ' 条', true);
       }
 
@@ -1772,12 +1827,16 @@
       if (!got.length) {
         diag('拦截无结果，尝试直接拉取…', true);
         let tracks = await tracksFromBridge(1200);
+        if (isStale()) return;
         if (!tracks.length) tracks = await tracksFromRefetch();
+        if (isStale()) return;
         if (tracks.length) {
           const track = pickTrack(tracks);
           diag('选中轨道 ' + (track.vssId || track.languageCode || '?') + (track.kind === 'asr' ? ' (自动)' : ''), true);
           got = await fetchTimedText(track.baseUrl, false);
+          if (isStale()) return;
           if (!got.length) got = await fetchTimedText(track.baseUrl, true);
+          if (isStale()) return;
         }
       }
 
@@ -1785,18 +1844,22 @@
       if (!got.length) {
         diag('timedtext 为空，尝试 transcript API…', true);
         got = await fetchViaTranscriptApi();
+        if (isStale()) return;
       }
 
       // --- Stage E: 转录稿面板兜底 ---
       if (!got.length) {
         diag('尝试打开转录稿面板…', true);
         got = await fetchViaPanel();
+        if (isStale()) return;
       }
 
       if (!got.length) {
         diag('未能获取字幕（视频可能无字幕或被 YouTube 限制）', true);
         return;
       }
+
+      if (isStale()) return;
 
       // --- 归一化 ---
       got.sort((a, b) => a.start - b.start);
@@ -1815,7 +1878,7 @@
       if (diagEl) diagEl.style.display = 'none';
       if (enabled) start();
     } finally {
-      acquiring = false;
+      if (myGen === acquireGen) acquiring = false;
     }
   }
 
@@ -2398,7 +2461,7 @@
         end: s.end,
         text: s.text,
         words,
-        key: currentVideoId + ':' + i + ':' + hashText(s.text)
+        key: cachePrefix(currentVideoId) + i + ':' + hashText(s.text)
       };
     });
   }

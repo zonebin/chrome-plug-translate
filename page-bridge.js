@@ -102,7 +102,7 @@
               : self.response ? JSON.stringify(self.response)
               : self.responseText || '';
           } catch (e) {}
-          if (body && /^\s*\{/.test(body) && body.indexOf('"events"') >= 0) {
+          if (body && body.length <= 2 * 1024 * 1024 && /^\s*\{/.test(body) && body.indexOf('"events"') >= 0) {
             timedtextRaw[url] = body;
             const keys = Object.keys(timedtextRaw);
             if (keys.length > 8) delete timedtextRaw[keys[0]];
@@ -231,11 +231,17 @@
   }
 
   // ------- 消息接口 -------
+  function isSafeString(v, maxLen) {
+    return typeof v === 'string' && v.length <= maxLen;
+  }
+
   window.addEventListener('message', function (ev) {
     if (ev.source !== window) return;
     const d = ev.data;
-    if (!d || !d.__dshYTRequest) return;
+    if (!d || typeof d !== 'object' || typeof d.__dshYTRequest !== 'string') return;
     const type = d.__dshYTRequest;
+    const videoId = isSafeString(d.videoId, 64) ? d.videoId : null;
+    const reqUrl = isSafeString(d.url, 4096) ? d.url : '';
 
     if (type === 'captions') {
       const r = extractTracks();
@@ -244,29 +250,31 @@
         __dshYTCaptions: { videoId: vid, tracks: r.tracks, title: r.title }
       }, '*');
     } else if (type === 'findIntercepted') {
-      const j = findIntercepted(d.url);
+      if (!reqUrl) return;
+      const j = findIntercepted(reqUrl);
       window.postMessage({
-        __dshYTFindResult: { url: d.url, videoId: d.videoId, found: !!j, corpus: j || null }
+        __dshYTFindResult: { url: reqUrl, videoId, found: !!j, corpus: j || null }
       }, '*');
     } else if (type === 'dumpIntercepted') {
       const dump = dumpIntercepted();
       window.postMessage({
-        __dshYTDump: { videoId: d.videoId, items: dump }
+        __dshYTDump: { videoId, items: dump }
       }, '*');
     } else if (type === 'borrowPot') {
-      const url = borrowPot(d.url);
+      if (!reqUrl) return;
+      const url = borrowPot(reqUrl);
       window.postMessage({
-        __dshYTPot: { videoId: d.videoId, url }
+        __dshYTPot: { videoId, url }
       }, '*');
     } else if (type === 'nudge') {
       const r = nudgePlayer();
       window.postMessage({
-        __dshYTNudge: { videoId: d.videoId, result: r }
+        __dshYTNudge: { videoId, result: r }
       }, '*');
     } else if (type === 'ensureSubtitlesOn') {
       const ok = ensureSubtitlesOn();
       window.postMessage({
-        __dshYTEnsure: { videoId: d.videoId, ok }
+        __dshYTEnsure: { videoId, ok }
       }, '*');
     }
   });
