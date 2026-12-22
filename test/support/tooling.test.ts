@@ -68,3 +68,33 @@ describe("manifest entry build probe", () => {
     );
   });
 });
+
+describe("verification pipeline", () => {
+  it("keeps live and browser regressions in the default verify gate", () => {
+    const packageJson = JSON.parse(
+      readFileSync(join(projectRoot, "package.json"), "utf8"),
+    ) as { scripts?: Record<string, string> };
+
+    expect(packageJson.scripts?.["test:node"]).toContain(
+      "test/live/*.test.mjs",
+    );
+    expect(packageJson.scripts?.["verify"]).toContain("npm run test:node");
+    expect(packageJson.scripts?.["verify"]).toContain(
+      "npm run test:regression",
+    );
+  });
+
+  it("runs the complete verify gate in GitHub Actions", () => {
+    const workflow = readFileSync(
+      join(projectRoot, ".github", "workflows", "verify.yml"),
+      "utf8",
+    );
+
+    expect(workflow).toContain("node-version-file: .nvmrc");
+    expect(workflow).toContain("npm ci");
+    expect(workflow).toContain(
+      "npx playwright install --with-deps chromium",
+    );
+    expect(workflow).toContain("npm run verify");
+  });
+});

@@ -27,6 +27,16 @@ export default tseslint.config(
     },
   },
   {
+    files: ["tooling/extension-regression.mjs"],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        ...globals.browser,
+        chrome: "readonly",
+      },
+    },
+  },
+  {
     files: ["src/contracts/**/*.ts", "test/support/**/*.ts"],
     languageOptions: {
       globals: globals.es2022,

@@ -183,21 +183,63 @@ function loadPanelRuntime(panels) {
   return ctx;
 }
 
-test('transcript panel discovery never falls back to scanning the page or extension stage', () => {
+test('transcript panel discovery never falls back to scanning the page or extension stage', async () => {
   const otherPanel = new FakeElement('ytd-engagement-panel-section-list-renderer', {
     'target-id': 'engagement-panel-comments'
   });
   otherPanel.clientHeight = 200;
   otherPanel.scrollHeight = 50000;
+  const otherScroller = new FakeElement('div', { id: 'comments-scroller' });
+  otherScroller.clientHeight = 200;
+  otherScroller.scrollHeight = 50000;
+  otherPanel.append(
+    panelSegment('00:03', 'not a transcript panel'),
+    otherScroller
+  );
   const stage = new FakeElement('div', { id: 'dsh-stage' });
   stage.clientHeight = 500;
   stage.scrollHeight = 100000;
+  const stageScroller = new FakeElement('div', { id: 'stage-scroller' });
+  stageScroller.clientHeight = 500;
+  stageScroller.scrollHeight = 100000;
+  stage.append(
+    viewModelSegment('00:04', 'extension stage subtitle'),
+    stageScroller
+  );
   const runtime = loadPanelRuntime([otherPanel]);
 
   assert.equal(runtime.getTranscriptPanelRoots().length, 0);
   assert.equal(runtime.findTranscriptScroller(), null);
   assert.deepEqual(Array.from(runtime.extractPanelCues()), []);
+  const loaded = await runtime.loadAllPanelCues([
+    { start: 0, end: 1, text: 'explicit cue only' }
+  ]);
+  assert.deepEqual(Array.from(loaded, (cue) => cue.text), ['explicit cue only']);
+  assert.equal(otherScroller.scrollTop, 0);
+  assert.equal(stageScroller.scrollTop, 0);
   assert.ok(stage.scrollHeight > otherPanel.scrollHeight);
+});
+
+test('transcript panel structural fallback still supports unfamiliar localized labels', () => {
+  const localizedPanel = new FakeElement(
+    'ytd-engagement-panel-section-list-renderer',
+    {
+      'aria-label': 'Transcripción',
+      visibility: 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED'
+    }
+  );
+  localizedPanel.clientHeight = 220;
+  localizedPanel.scrollHeight = 500;
+  localizedPanel.append(panelSegment('00:05', 'localized transcript row'));
+  const runtime = loadPanelRuntime([localizedPanel]);
+
+  const roots = runtime.getTranscriptPanelRoots();
+  assert.equal(roots.length, 1);
+  assert.equal(roots[0], localizedPanel);
+  assert.deepEqual(
+    Array.from(runtime.extractPanelCues(), (cue) => cue.text),
+    ['localized transcript row']
+  );
 });
 
 test('transcript panel virtual scrolling accumulates every batch without losing or duplicating cues', async () => {
@@ -214,7 +256,7 @@ test('transcript panel virtual scrolling accumulates every batch without losing 
   };
 
   const batches = [
-    [['00:01', 'first'], ['00:02', 'second']],
+    [['00:01', 'first'], ['00:01', 'same second'], ['00:02', 'second']],
     [['00:03', 'third'], ['00:04', 'fourth']],
     [['00:05', 'fifth'], ['00:06', 'sixth'], ['00:01', 'first']]
   ];
@@ -235,10 +277,16 @@ test('transcript panel virtual scrolling accumulates every batch without losing 
   assert.equal(runtime.findTranscriptScroller(), scroller);
 
   const initial = runtime.extractPanelCues();
-  assert.deepEqual(Array.from(initial, (cue) => cue.text), ['first', 'second', 'shadow segment']);
+  assert.deepEqual(Array.from(initial, (cue) => cue.text), [
+    'first',
+    'same second',
+    'second',
+    'shadow segment'
+  ]);
   const all = await runtime.loadAllPanelCues(initial);
   assert.deepEqual(Array.from(all, (cue) => cue.text), [
     'first',
+    'same second',
     'second',
     'third',
     'fourth',
@@ -246,7 +294,7 @@ test('transcript panel virtual scrolling accumulates every batch without losing 
     'sixth',
     'shadow segment'
   ]);
-  assert.equal(all.length, 7);
+  assert.equal(all.length, 8);
 });
 
 function classList(initial = []) {
@@ -355,6 +403,9 @@ function loadRenderRuntime() {
 test('render clears stale bottom subtitles and highlight during gaps or before the first cue', () => {
   const runtime = loadRenderRuntime();
   const { ctx } = runtime;
+  const gapActiveRow = { classList: classList(['active']) };
+  ctx.itemEls = [gapActiveRow];
+  ctx.lastActiveKey = 'old-key';
   ctx.bottomOrigEl.textContent = 'stale original';
   ctx.bottomTransEl.textContent = 'stale translation';
   ctx.lastRenderKey = 'old-key';
@@ -362,6 +413,8 @@ test('render clears stale bottom subtitles and highlight during gaps or before t
   ctx.render();
   assert.equal(ctx.bottomOrigEl.textContent, '');
   assert.equal(ctx.bottomTransEl.textContent, '');
+  assert.equal(ctx.lastActiveKey, null);
+  assert.equal(gapActiveRow.classList.contains('active'), false);
   assert.equal(ctx.lastRenderKey, null);
 
   runtime.setActiveIndex(-1);
@@ -373,4 +426,124 @@ test('render clears stale bottom subtitles and highlight during gaps or before t
   assert.equal(ctx.bottomOrigEl.textContent, '');
   assert.equal(ctx.lastActiveKey, null);
   assert.equal(activeRow.classList.contains('active'), false);
+});
+
+function loadPlaybackIntegrationRuntime() {
+  const highlightSnippet = extractSlice(
+    'function clearHighlight()',
+    'function updateItemTranslation(idx)'
+  );
+  const findActiveSnippet = extractSlice(
+    'function findActive(t)',
+    'function canScheduleKey('
+  );
+  const renderSnippet = extractSlice(
+    'function render()',
+    'function getVisibleSentenceRange('
+  );
+  const video = { currentTime: 1, paused: true };
+  const sentences = Array.from({ length: 10 }, (_, index) => ({
+    start: 2 + index * 5,
+    end: 4 + index * 5,
+    text: `Sentence ${index}`,
+    key: `sentence-${index}`
+  }));
+  const box = {
+    clientHeight: 300,
+    scrollHeight: 5000,
+    scrollTop: 0,
+    getBoundingClientRect() {
+      return { top: 100, bottom: 400, height: 300 };
+    },
+    scrollTo(options) {
+      this.scrollTop = options.top;
+    }
+  };
+  const itemEls = sentences.map((_, index) => ({
+    classList: classList(),
+    querySelector() {
+      return null;
+    },
+    getBoundingClientRect() {
+      const top = 100 + index * 100 - box.scrollTop;
+      return { top, bottom: top + 100, height: 100 };
+    }
+  }));
+  const bottomOrigEl = { textContent: '' };
+  const bottomTransEl = { textContent: '', classList: classList() };
+  const ctx = vm.createContext({
+    videoEl: () => video,
+    refreshControllers() {},
+    repeatOn: false,
+    repeatIdx: -1,
+    autoPause: false,
+    lastPlayIdx: -1,
+    lastPlayTime: -1,
+    autoPausedKey: null,
+    lastActiveKey: null,
+    lastRenderKey: null,
+    mode: 'legacy',
+    listEl: box,
+    learnListEl: null,
+    itemEls,
+    sentences,
+    bottomEl: {},
+    bottomOrigEl,
+    bottomTransEl,
+    updateBottom(index) {
+      ctx.lastRenderKey = sentences[index].key;
+      bottomOrigEl.textContent = sentences[index].text;
+      bottomTransEl.textContent = `ZH:${sentences[index].text}`;
+    },
+    wordEls: [],
+    wordTimes: [],
+    Math,
+    Number
+  });
+  vm.runInContext(
+    `${highlightSnippet}\n${findActiveSnippet}\n${renderSnippet}`,
+    ctx,
+    { filename: 'content-playback-integration.js' }
+  );
+  return { ctx, video, box, sentences, itemEls, bottomOrigEl, bottomTransEl };
+}
+
+test('playback time drives highlight, scroll follow, gap cleanup, and recovery end to end', () => {
+  const runtime = loadPlaybackIntegrationRuntime();
+  const { ctx, video, box, sentences, itemEls, bottomOrigEl, bottomTransEl } = runtime;
+
+  video.currentTime = 1;
+  ctx.render();
+  assert.equal(ctx.lastActiveKey, null);
+  assert.equal(bottomOrigEl.textContent, '');
+  assert.equal(itemEls.some((row) => row.classList.contains('active')), false);
+
+  video.currentTime = 42.5;
+  ctx.render();
+  assert.equal(ctx.lastActiveKey, sentences[8].key);
+  assert.equal(box.scrollTop, 700);
+  assert.equal(itemEls[8].classList.contains('active'), true);
+  assert.equal(itemEls.filter((row) => row.classList.contains('active')).length, 1);
+  assert.equal(bottomOrigEl.textContent, 'Sentence 8');
+  assert.equal(bottomTransEl.textContent, 'ZH:Sentence 8');
+
+  video.currentTime = 45;
+  ctx.render();
+  assert.equal(ctx.lastActiveKey, null);
+  assert.equal(itemEls.some((row) => row.classList.contains('active')), false);
+  assert.equal(bottomOrigEl.textContent, '');
+  assert.equal(bottomTransEl.textContent, '');
+
+  video.currentTime = 42.5;
+  ctx.render();
+  assert.equal(ctx.lastActiveKey, sentences[8].key);
+  assert.equal(itemEls[8].classList.contains('active'), true);
+  assert.equal(bottomOrigEl.textContent, 'Sentence 8');
+
+  video.currentTime = 7.5;
+  ctx.render();
+  assert.equal(ctx.lastActiveKey, sentences[1].key);
+  assert.equal(box.scrollTop, 0);
+  assert.equal(itemEls[1].classList.contains('active'), true);
+  assert.equal(itemEls.filter((row) => row.classList.contains('active')).length, 1);
 });

@@ -1581,6 +1581,7 @@
 
     if (t > s.end + 0.7) {
       clearBottomCaption();
+      if (lastActiveKey !== null) clearHighlight();
       return;
     }
 
@@ -2733,8 +2734,10 @@
         if (rects && rects.length === 0) continue;
         const targetId = (panel.getAttribute && (panel.getAttribute('target-id') || '')) || '';
         const label = (panel.getAttribute && (panel.getAttribute('aria-label') || '')) || '';
-        let isTranscript = /transcript|转写|转录|文字记录/i.test(targetId + ' ' + label);
-        if (!isTranscript) {
+        const identity = (targetId + ' ' + label).trim();
+        let isTranscript = /transcript|转写|转录|文字记录|文字起こし|대본/i.test(identity);
+        const knownNonTranscriptPanel = /(?:comment|评论|留言|chat|聊天|related|相关|playlist|播放列表|suggest|推荐)/i.test(identity);
+        if (!isTranscript && !knownNonTranscriptPanel) {
           isTranscript = deepElements(panel).some((el) => {
             const tag = (el.tagName || '').toUpperCase();
             return tag === 'YTD-TRANSCRIPT-SEGMENT-RENDERER' ||

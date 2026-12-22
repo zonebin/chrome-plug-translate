@@ -17,7 +17,7 @@
     "test:node": "node --test test/trusted/security/*.test.mjs test/youtube/*.test.mjs test/x/*.test.mjs test/ui/*.test.mjs test/live/*.test.mjs",
     "test:watch": "vitest",
     "test:regression": "node tooling/extension-regression.mjs",
-    "verify": "npm run build:check && npm run typecheck && npm run lint && npm test && npm run test:node"
+    "verify": "npm run build:check && npm run typecheck && npm run lint && npm test && npm run test:node && npm run test:regression"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
