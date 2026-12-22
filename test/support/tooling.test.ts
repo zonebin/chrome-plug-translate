@@ -52,5 +52,19 @@ describe("manifest entry build probe", () => {
     expect(first.some(([file]) => file === "content.js")).toBe(true);
     expect(first.some(([file]) => file === "page-bridge.js")).toBe(true);
     expect(first.some(([file]) => file === "build-manifest.json")).toBe(true);
+
+    const metadata = JSON.parse(secondManifest) as {
+      entries: Array<{ source: string | null; output: string }>;
+    };
+    expect(metadata.entries.map((entry) => entry.source)).toEqual([
+      "background.js",
+      "common.js",
+      "content.js",
+      "page-bridge.js",
+      "x-article-translate.js",
+    ]);
+    expect(metadata.entries.some((entry) => entry.output.startsWith("src/"))).toBe(
+      false,
+    );
   });
 });
