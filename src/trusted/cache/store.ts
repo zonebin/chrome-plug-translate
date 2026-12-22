@@ -8,7 +8,7 @@ import {
   validate,
 } from "../../contracts/index.js";
 import type { Clock, KeyValueStore } from "../../contracts/index.js";
-import { sameCacheParts } from "./key.js";
+import { computeCacheKey, sameCacheParts } from "./key.js";
 import type {
   CacheCapacities,
   CacheClearResult,
@@ -29,6 +29,32 @@ const STATE_SCHEMA_VERSION = 1;
 const DEFAULT_NAMESPACE = "translation-cache.v1";
 const SCOPES: readonly CacheScope[] = ["content", "global"];
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const storeLocks = new WeakMap<KeyValueStore, Map<string, Promise<void>>>();
+
+const runExclusive = <T>(
+  store: KeyValueStore,
+  stateKey: string,
+  operation: () => Promise<T>,
+): Promise<T> => {
+  let namespaceLocks = storeLocks.get(store);
+  if (!namespaceLocks) {
+    namespaceLocks = new Map<string, Promise<void>>();
+    storeLocks.set(store, namespaceLocks);
+  }
+  const previous = namespaceLocks.get(stateKey) ?? Promise.resolve();
+  const run = previous.then(operation, operation);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  namespaceLocks.set(stateKey, tail);
+  void tail.then(() => {
+    if (namespaceLocks.get(stateKey) === tail) {
+      namespaceLocks.delete(stateKey);
+    }
+  });
+  return run;
+};
 
 interface StoredEntry {
   readonly key: string;
@@ -83,12 +109,19 @@ const cloneState = (state: CacheState): CacheState => ({
   },
 });
 
-const parseStoredEntry = (key: string, raw: unknown): StoredEntry | null => {
+const parseStoredEntry = async (
+  key: string,
+  raw: unknown,
+): Promise<StoredEntry | null> => {
   if (!isRecord(raw) || raw["key"] !== key) {
     return null;
   }
   const parts = validate(CacheKeyPartsSchema, raw["parts"]);
   if (!parts.ok) {
+    return null;
+  }
+  const expectedKey = await computeCacheKey(parts.value);
+  if (expectedKey !== key) {
     return null;
   }
   const translatedText = raw["translatedText"];
@@ -130,7 +163,7 @@ const parseStoredEntry = (key: string, raw: unknown): StoredEntry | null => {
   };
 };
 
-const parsePersistedState = (raw: unknown): CacheState => {
+const parsePersistedState = async (raw: unknown): Promise<CacheState> => {
   if (!isRecord(raw) || raw["schemaVersion"] !== STATE_SCHEMA_VERSION) {
     return emptyState();
   }
@@ -157,7 +190,7 @@ const parsePersistedState = (raw: unknown): CacheState => {
       if (UNSAFE_KEYS.has(key) || !/^[a-f0-9]{64}$/u.test(key)) {
         continue;
       }
-      const entry = parseStoredEntry(key, rawEntry);
+      const entry = await parseStoredEntry(key, rawEntry);
       if (!entry) {
         continue;
       }
@@ -267,7 +300,6 @@ export class TranslationCache {
   readonly #clock: Clock;
   readonly #capacities: CacheCapacities;
   readonly #stateKey: string;
-  #tail: Promise<void> = Promise.resolve();
 
   constructor(options: TranslationCacheOptions) {
     assertValidCapacities(options.capacities);
@@ -284,12 +316,16 @@ export class TranslationCache {
     this.#stateKey = `${namespace}:state`;
   }
 
-  read(request: CacheReadRequest): Promise<CacheReadResult> {
+  async read(request: CacheReadRequest): Promise<CacheReadResult> {
     const parsed = validate(CacheReadRequestSchema, request);
     if (!parsed.ok) {
-      return Promise.resolve({ status: "invalid", code: "invalid-request" });
+      return { status: "invalid", code: "invalid-request" };
     }
     const valid = parsed.value;
+    const expectedKey = await computeCacheKey(valid.reference.parts);
+    if (expectedKey !== valid.reference.key) {
+      return { status: "miss", reason: "reference-mismatch" };
+    }
 
     return this.#exclusive(async () => {
       let state: CacheState;
@@ -347,32 +383,36 @@ export class TranslationCache {
     });
   }
 
-  write(request: CacheWriteRequest): Promise<CacheWriteResult> {
+  async write(request: CacheWriteRequest): Promise<CacheWriteResult> {
     const parsed = validate(CacheWriteRequestSchema, request);
     if (!parsed.ok) {
-      return Promise.resolve({ status: "invalid", code: "invalid-request" });
+      return { status: "invalid", code: "invalid-request" };
     }
     const valid = parsed.value;
+    const expectedKey = await computeCacheKey(valid.reference.parts);
+    if (expectedKey !== valid.reference.key) {
+      return { status: "invalid", code: "key-parts-mismatch" };
+    }
     const byteLength = utf8ByteLength(valid.translatedText);
     if (byteLength !== valid.reference.byteLength) {
-      return Promise.resolve({
+      return {
         status: "invalid",
         code: "byte-length-mismatch",
-      });
+      };
     }
     if (byteLength > this.#capacities[valid.scope].maxBytes) {
-      return Promise.resolve({
+      return {
         status: "invalid",
         code: "entry-exceeds-capacity",
-      });
-    }
-
-    const now = this.#clock.now();
-    if (valid.expiresAt !== null && valid.expiresAt <= now) {
-      return Promise.resolve({ status: "invalid", code: "already-expired" });
+      };
     }
 
     return this.#exclusive(async () => {
+      const now = this.#clock.now();
+      if (valid.expiresAt !== null && valid.expiresAt <= now) {
+        return { status: "invalid", code: "already-expired" } as const;
+      }
+
       let state: CacheState;
       try {
         state = await this.#loadState();
@@ -542,7 +582,17 @@ export class TranslationCache {
       } catch {
         return { status: "error", code: "storage-failure" } as const;
       }
-      const entries = state.scopes[scope];
+      const now = this.#clock.now();
+      const next = cloneState(state);
+      const entries = next.scopes[scope];
+      const purged = purgeExpired(entries, now) > 0;
+      if (purged) {
+        try {
+          await this.#saveState(next);
+        } catch {
+          return { status: "error", code: "storage-failure" } as const;
+        }
+      }
       return {
         status: "ok",
         entries: entries.size,
@@ -552,17 +602,12 @@ export class TranslationCache {
   }
 
   #exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.#tail.then(operation, operation);
-    this.#tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    return runExclusive(this.#store, this.#stateKey, operation);
   }
 
   async #loadState(): Promise<CacheState> {
     const raw = await this.#store.get<unknown>(this.#stateKey);
-    return raw === undefined ? emptyState() : parsePersistedState(raw);
+    return raw === undefined ? emptyState() : await parsePersistedState(raw);
   }
 
   async #saveState(state: CacheState): Promise<void> {

@@ -1,3 +1,4 @@
+import { LinkedCancellationSource, linkCancellation } from "./cancellation.js";
 import { isAutomaticRecoveryCategory } from "./classification.js";
 import type { TranslationJobExecutor } from "./executor.js";
 import type {
@@ -31,11 +32,16 @@ interface StoredRecovery {
   cancelTimer: () => void;
 }
 
+interface ActiveRecovery {
+  readonly source: LinkedCancellationSource;
+  cancelled: boolean;
+}
+
 export class TranslationRecoveryController {
   readonly #executor: TranslationJobExecutor;
   readonly #timer: Timer;
   readonly #records = new Map<string, StoredRecovery>();
-  readonly #running = new Set<string>();
+  readonly #active = new Map<string, ActiveRecovery>();
   #disposed = false;
 
   constructor(executor: TranslationJobExecutor, timer: Timer) {
@@ -90,7 +96,7 @@ export class TranslationRecoveryController {
   async notify(trigger: RecoveryTrigger): Promise<readonly RecoveryRun[]> {
     const eligibleJobIds = [...this.#records.entries()]
       .filter(([jobId, stored]) => {
-        if (this.#running.has(jobId)) {
+        if (this.#active.has(jobId)) {
           return false;
         }
         const recovery = stored.policy.recovery;
@@ -113,13 +119,21 @@ export class TranslationRecoveryController {
   }
 
   cancel(jobId: string): boolean {
+    let cancelled = false;
     const stored = this.#records.get(jobId);
-    if (!stored) {
-      return false;
+    if (stored) {
+      stored.cancelTimer();
+      this.#records.delete(jobId);
+      cancelled = true;
     }
-    stored.cancelTimer();
-    this.#records.delete(jobId);
-    return true;
+    const active = this.#active.get(jobId);
+    if (active) {
+      active.cancelled = true;
+      active.source.cancel("cancelled");
+      this.#active.delete(jobId);
+      cancelled = true;
+    }
+    return cancelled;
   }
 
   dispose(): void {
@@ -128,6 +142,11 @@ export class TranslationRecoveryController {
       stored.cancelTimer();
     }
     this.#records.clear();
+    for (const active of [...this.#active.values()]) {
+      active.cancelled = true;
+      active.source.cancel("shutdown");
+    }
+    this.#active.clear();
   }
 
   async #run(
@@ -138,19 +157,33 @@ export class TranslationRecoveryController {
       return null;
     }
     const stored = this.#records.get(jobId);
-    if (!stored || this.#running.has(jobId)) {
+    if (!stored || this.#active.has(jobId)) {
       return null;
     }
     stored.cancelTimer();
     this.#records.delete(jobId);
-    this.#running.add(jobId);
+
+    const recoverySource = new LinkedCancellationSource();
+    const unlink = linkCancellation(recoverySource, stored.job.signal);
+    const activeEntry: ActiveRecovery = {
+      source: recoverySource,
+      cancelled: false,
+    };
+    this.#active.set(jobId, activeEntry);
+    const recoveryJob: TranslationJob = {
+      ...stored.job,
+      signal: recoverySource.signal,
+    };
 
     try {
       const result = await this.#executor.execute(
-        stored.job,
+        recoveryJob,
         stored.policy,
         stored.options ?? {},
       );
+      if (this.#disposed || activeEntry.cancelled) {
+        return null;
+      }
       if (
         result.status === "translated" ||
         result.error.category === "cancelled"
@@ -168,7 +201,10 @@ export class TranslationRecoveryController {
       );
       return result;
     } finally {
-      this.#running.delete(jobId);
+      unlink();
+      if (this.#active.get(jobId) === activeEntry) {
+        this.#active.delete(jobId);
+      }
     }
   }
 

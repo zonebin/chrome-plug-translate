@@ -104,6 +104,7 @@ export const deriveJobDedupeKey = (job: TranslationJob): string =>
     job.content.sourceHash,
     job.segmentId,
     job.sourceText,
+    job.sourceLanguage,
     job.targetLanguage,
     job.primary.providerId,
     job.primary.modelId,
@@ -113,11 +114,13 @@ export const deriveJobDedupeKey = (job: TranslationJob): string =>
 
 const inflightKeyFor = (
   dedupeKey: string,
+  sourceLanguage: string | null,
   policy: TranslationExecutionPolicy,
   options: ExecuteOptions,
 ): string =>
   JSON.stringify([
     dedupeKey,
+    sourceLanguage,
     policy.policyVersion,
     policy.attemptTimeoutMs,
     policy.requestDeadlineMs,
@@ -138,6 +141,7 @@ class SharedExecution {
   readonly #primaryProviderId: string;
   readonly #maxAttempts: number;
   readonly #run: (signal: CancellationSignal) => Promise<TranslationAttemptResult>;
+  readonly #onCancelled: (() => void) | undefined;
   #settled = false;
   #result: TranslationAttemptResult | null = null;
   #resolveCompleted: () => void = () => undefined;
@@ -147,13 +151,23 @@ class SharedExecution {
     run: (signal: CancellationSignal) => Promise<TranslationAttemptResult>,
     primaryProviderId: string,
     maxAttempts: number,
+    onCancelled?: () => void,
   ) {
     this.#run = run;
     this.#primaryProviderId = primaryProviderId;
     this.#maxAttempts = maxAttempts;
+    this.#onCancelled = onCancelled;
     this.completed = new Promise<void>((resolve) => {
       this.#resolveCompleted = resolve;
     });
+  }
+
+  get isCancelled(): boolean {
+    return this.#source.signal.isCancelled;
+  }
+
+  get isSettled(): boolean {
+    return this.#settled;
   }
 
   start(): void {
@@ -189,7 +203,7 @@ class SharedExecution {
     }
     if (ownerSignal?.isCancelled) {
       if (this.#waiters.size === 0 && !this.#settled) {
-        this.#source.cancel(ownerSignal.reason ?? "cancelled");
+        this.#cancelShared(ownerSignal.reason ?? "cancelled");
       }
       return Promise.resolve(
         failedResult(
@@ -229,11 +243,16 @@ class SharedExecution {
             ),
           );
           if (wasLast && !this.#settled) {
-            this.#source.cancel(reason);
+            this.#cancelShared(reason);
           }
         });
       }
     });
+  }
+
+  #cancelShared(reason: string): void {
+    this.#source.cancel(reason);
+    this.#onCancelled?.();
   }
 
   #cancelled(): TranslationAttemptResult {
@@ -311,22 +330,38 @@ export class TranslationJobExecutor {
     }
 
     const dedupeKey = job.dedupeKey ?? deriveJobDedupeKey(job);
-    const inflightKey = inflightKeyFor(dedupeKey, validPolicy, options);
+    const inflightKey = inflightKeyFor(
+      dedupeKey,
+      job.sourceLanguage,
+      validPolicy,
+      options,
+    );
     let shared = this.#inflight.get(inflightKey);
+    if (shared && (shared.isCancelled || shared.isSettled)) {
+      this.#inflight.delete(inflightKey);
+      shared = undefined;
+    }
     if (!shared) {
-      shared = new SharedExecution(
+      const createdRef: { current: SharedExecution | null } = { current: null };
+      const detach = (): void => {
+        if (
+          createdRef.current !== null &&
+          this.#inflight.get(inflightKey) === createdRef.current
+        ) {
+          this.#inflight.delete(inflightKey);
+        }
+      };
+      const created = new SharedExecution(
         (signal) => this.#runSharedJob(job, validPolicy, options, signal),
         job.primary.providerId,
         maxAttempts,
+        detach,
       );
-      const created = shared;
+      createdRef.current = created;
+      shared = created;
       this.#inflight.set(inflightKey, created);
       created.start();
-      void created.completed.then(() => {
-        if (this.#inflight.get(inflightKey) === created) {
-          this.#inflight.delete(inflightKey);
-        }
-      });
+      void created.completed.then(detach);
     }
 
     return shared.join(job.signal);
@@ -417,6 +452,10 @@ export class TranslationJobExecutor {
               primaryOutcome.error.category,
             );
           }
+          // NOTE: TranslationAttemptResultSchema (failed branch) strictly rejects
+          // unknown fields (`provider`, `requestedProviderId`, `fallbackReason`).
+          // Keep the contract-valid failed shape here until test-foundation adds
+          // optional fallback disclosure metadata to the failed result contract.
           return failedResult(
             fallbackOutcome.providerId,
             fallbackOutcome.error,
@@ -759,6 +798,19 @@ export class TranslationJobExecutor {
           classification: {
             category: "invalid-response",
             code: "EMPTY_TRANSLATION",
+            messageKey: "translation.error.invalidResponse",
+            httpStatus: response.status,
+            retryAfterMs: null,
+            providerCode: null,
+          },
+        };
+      }
+      if (translatedText.length > MAX_TRANSLATION_SEGMENT_CHARS) {
+        return {
+          kind: "failure",
+          classification: {
+            category: "invalid-response",
+            code: "TRANSLATION_TOO_LONG",
             messageKey: "translation.error.invalidResponse",
             httpStatus: response.status,
             retryAfterMs: null,

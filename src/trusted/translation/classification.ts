@@ -162,7 +162,7 @@ export const classifyHttpStatus = (
       "retryable",
       "HTTP_408",
       "translation.error.timeout",
-      { httpStatus: status },
+      { httpStatus: status, retryAfterMs },
     );
   }
   if (status === 429) {
@@ -188,7 +188,7 @@ export const classifyHttpStatus = (
       "retryable",
       `HTTP_${status}`,
       "translation.error.server",
-      { httpStatus: status },
+      { httpStatus: status, retryAfterMs },
     );
   }
 

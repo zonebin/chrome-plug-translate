@@ -33,10 +33,22 @@ describe("HTTP error classification", () => {
     expect(result.httpStatus).toBe(status);
   });
 
-  it("keeps the server retry interval on rate limits", () => {
-    const result = classifyHttpStatus(429, 2_500);
-    expect(result.category).toBe("rate-limited");
-    expect(result.retryAfterMs).toBe(2_500);
+  it("keeps the server retry interval on rate limits and retryable HTTP statuses", () => {
+    const rateLimited = classifyHttpStatus(429, 2_500);
+    expect(rateLimited.category).toBe("rate-limited");
+    expect(rateLimited.retryAfterMs).toBe(2_500);
+
+    const unavailable = classifyHttpStatus(503, 4_000);
+    expect(unavailable.category).toBe("retryable");
+    expect(unavailable.retryAfterMs).toBe(4_000);
+
+    const timeout = classifyHttpStatus(408, 1_500);
+    expect(timeout.category).toBe("retryable");
+    expect(timeout.retryAfterMs).toBe(1_500);
+
+    const unauthorized = classifyHttpStatus(401, 2_500);
+    expect(unauthorized.category).toBe("authentication");
+    expect(unauthorized.retryAfterMs).toBeNull();
   });
 
   it("rejects non-HTTP status values as invalid responses", () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_TRANSLATION_SEGMENT_CHARS } from "../../../src/contracts/index.js";
 import {
   DEEPSEEK_BASE_URL,
   GOOGLE_FREE_BASE_URL,
@@ -278,6 +279,27 @@ describe("provider registry", () => {
     expect(request.headers["Authorization"]).toBeUndefined();
   });
 
+  it("normalizes uppercase declared adapter hosts at registration", () => {
+    const adapter = createFakeProvider({
+      id: "uppercase-host",
+      host: "API.Example.Test",
+    });
+    const registry = new ProviderRegistry([adapter]);
+
+    expect(registry.get("uppercase-host")?.hosts).toEqual([
+      { protocol: "https:", host: "api.example.test" },
+    ]);
+    const { request } = registry.prepareRequest(
+      "uppercase-host",
+      {
+        ...openAiInput,
+        baseUrl: "https://api.example.test",
+      },
+      FAKE_KEY,
+    );
+    expect(new URL(request.url).hostname).toBe("api.example.test");
+  });
+
   it("drops unexpected auth headers for no-auth providers", () => {
     const adapter = createGoogleFreeProvider();
     const error = invocationError(() =>
@@ -368,6 +390,25 @@ describe("provider response validation", () => {
     expect(empty.ok).toBe(false);
     if (!empty.ok) {
       expect(empty.error.code).toBe("GOOGLE_EMPTY_RESPONSE");
+    }
+  });
+
+  it("rejects oversized raw provider bodies before JSON parsing", () => {
+    const context = { sourceText: "hello", targetLanguage: "zh-CN" };
+    const oversized = " ".repeat(MAX_TRANSLATION_SEGMENT_CHARS * 8 + 1);
+
+    const openai = createBuiltinProviderRegistry().get("openai")!;
+    const openaiResult = openai.parseResponse(response(oversized), context);
+    expect(openaiResult.ok).toBe(false);
+    if (!openaiResult.ok) {
+      expect(openaiResult.error.code).toBe("OPENAI_RESPONSE_TOO_LARGE");
+    }
+
+    const google = createGoogleFreeProvider();
+    const googleResult = google.parseResponse(response(oversized), context);
+    expect(googleResult.ok).toBe(false);
+    if (!googleResult.ok) {
+      expect(googleResult.error.code).toBe("GOOGLE_RESPONSE_TOO_LARGE");
     }
   });
 });

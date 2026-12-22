@@ -206,4 +206,50 @@ describe("recovery lifecycle", () => {
     expect(timer.pendingCount).toBe(0);
     expect(recovery.pendingJobIds()).toEqual([]);
   });
+
+  it("aborts an in-flight recovery on cancel() and ignores late responses", async () => {
+    const { executor, transport, recovery } = setup();
+    const policy = neverRetry({
+      recovery: { mode: "automatic", trigger: "online" },
+    });
+    const { job, failure } = await failOnce(executor, transport, policy);
+    recovery.recordFailure({ job, policy, failure });
+
+    const deferred = transport.enqueueDeferred();
+    const recoveryPromise = recovery.recover("job-1");
+    await flush();
+    expect(transport.requests).toHaveLength(2);
+    expect(transport.requests[1]?.signal.isCancelled).toBe(false);
+
+    expect(recovery.cancel("job-1")).toBe(true);
+    expect(transport.requests[1]?.signal.isCancelled).toBe(true);
+    expect(recovery.cancel("job-1")).toBe(false);
+
+    deferred.resolve(response("late translation"));
+    const result = await recoveryPromise;
+    expect(result).toBeNull();
+    expect(recovery.pendingJobIds()).toEqual([]);
+  });
+
+  it("aborts in-flight recoveries on dispose() and prevents late re-recording", async () => {
+    const { executor, transport, recovery } = setup();
+    const policy = neverRetry({
+      recovery: { mode: "automatic", trigger: "online" },
+    });
+    const { job, failure } = await failOnce(executor, transport, policy);
+    recovery.recordFailure({ job, policy, failure });
+
+    const deferred = transport.enqueueDeferred();
+    const recoveryPromise = recovery.recover("job-1");
+    await flush();
+    expect(transport.requests).toHaveLength(2);
+
+    recovery.dispose();
+    expect(transport.requests[1]?.signal.isCancelled).toBe(true);
+
+    deferred.resolve(response("still unavailable", 503));
+    const result = await recoveryPromise;
+    expect(result).toBeNull();
+    expect(recovery.pendingJobIds()).toEqual([]);
+  });
 });

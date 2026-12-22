@@ -1,4 +1,5 @@
 import { MAX_TRANSLATION_SEGMENT_CHARS } from "../../contracts/index.js";
+import { MAX_PROVIDER_RESPONSE_BODY_CHARS } from "./request-policy.js";
 import type {
   ProviderAdapter,
   ProviderBuildInput,
@@ -62,6 +63,9 @@ export const createGoogleFreeProvider = (): ProviderAdapter => ({
     };
   },
   parseResponse(response): ProviderParseResult {
+    if (response.bodyText.length > MAX_PROVIDER_RESPONSE_BODY_CHARS) {
+      return parseFailure("GOOGLE_RESPONSE_TOO_LARGE");
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(response.bodyText) as unknown;

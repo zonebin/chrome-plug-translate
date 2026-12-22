@@ -113,4 +113,151 @@ describe("cache concurrency regressions", () => {
 
     expect(result.status).toBe("invalid");
   });
+
+  it("drops tampered persisted entries with forged keys on load and rejects forged reads", async () => {
+    const store = new MemoryKeyValueStore();
+    const clock = new ManualClock(1_000);
+    const parts = makeParts("segment-a");
+    const validReference = await createCacheReference(parts, "legit");
+    const forgedKey = "f".repeat(64);
+    await store.set("translation-cache.v1:state", {
+      schemaVersion: 1,
+      sequence: 1,
+      scopes: {
+        content: {
+          [forgedKey]: {
+            key: forgedKey,
+            parts,
+            translatedText: "tampered",
+            byteLength: utf8ByteLength("tampered"),
+            createdAt: 1_000,
+            lastAccessedAt: 1_000,
+            lastAccessSequence: 1,
+            expiresAt: null,
+            entryVersion: 1,
+          },
+          [validReference.key]: {
+            key: validReference.key,
+            parts,
+            translatedText: "legit",
+            byteLength: utf8ByteLength("legit"),
+            createdAt: 1_000,
+            lastAccessedAt: 1_000,
+            lastAccessSequence: 1,
+            expiresAt: null,
+            entryVersion: 1,
+          },
+        },
+        global: {},
+      },
+    });
+
+    const cache = new TranslationCache({ store, clock, capacities });
+    expect(
+      await cache.read({
+        scope: "content",
+        reference: {
+          key: forgedKey,
+          parts,
+          entryVersion: 0,
+          byteLength: utf8ByteLength("tampered"),
+        },
+        touchOnRead: false,
+      }),
+    ).toEqual({ status: "miss", reason: "reference-mismatch" });
+
+    expect(await cache.stats("content")).toEqual({
+      status: "ok",
+      entries: 1,
+      bytes: utf8ByteLength("legit"),
+    });
+  });
+
+  it("purges expired entries during stats() without requiring a prior read", async () => {
+    const store = new MemoryKeyValueStore();
+    const clock = new ManualClock(1_000);
+    const cache = new TranslationCache({ store, clock, capacities });
+    const expiringParts = makeParts("expiring");
+    const liveParts = makeParts("live");
+    const expiringRef = await createCacheReference(expiringParts, "temp");
+    const liveRef = await createCacheReference(liveParts, "keep");
+
+    await cache.write({
+      scope: "content",
+      reference: expiringRef,
+      translatedText: "temp",
+      expiresAt: 1_500,
+      expectedEntryVersion: null,
+    });
+    await cache.write({
+      scope: "content",
+      reference: liveRef,
+      translatedText: "keep",
+      expiresAt: null,
+      expectedEntryVersion: null,
+    });
+
+    clock.advance(500);
+    expect(await cache.stats("content")).toEqual({
+      status: "ok",
+      entries: 1,
+      bytes: utf8ByteLength("keep"),
+    });
+  });
+
+  it("captures now inside the write critical section after earlier queued work", async () => {
+    const clock = new ManualClock(1_000);
+    let releaseFirstGet: (() => void) | undefined;
+    const firstGetGate = new Promise<void>((resolve) => {
+      releaseFirstGet = resolve;
+    });
+    let gated = false;
+    const inner = new MemoryKeyValueStore();
+    const store = {
+      async get<T>(key: string): Promise<T | undefined> {
+        if (!gated) {
+          gated = true;
+          await firstGetGate;
+        }
+        return inner.get<T>(key);
+      },
+      async set<T>(key: string, value: T): Promise<void> {
+        return inner.set(key, value);
+      },
+      async delete(key: string): Promise<void> {
+        return inner.delete(key);
+      },
+    };
+    const cache = new TranslationCache({ store, clock, capacities });
+    const refA = await createCacheReference(makeParts("a"), "aaa");
+    const refB = await createCacheReference(makeParts("b"), "bbb");
+
+    const firstWrite = cache.write({
+      scope: "content",
+      reference: refA,
+      translatedText: "aaa",
+      expiresAt: null,
+      expectedEntryVersion: null,
+    });
+    const secondWrite = cache.write({
+      scope: "content",
+      reference: refB,
+      translatedText: "bbb",
+      expiresAt: 1_500,
+      expectedEntryVersion: null,
+    });
+
+    clock.advance(600);
+    releaseFirstGet?.();
+
+    const [firstResult, secondResult] = await Promise.all([
+      firstWrite,
+      secondWrite,
+    ]);
+    expect(firstResult.status).toBe("committed");
+    expect(secondResult).toEqual({
+      status: "invalid",
+      code: "already-expired",
+    });
+  });
 });

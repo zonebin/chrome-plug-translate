@@ -1,5 +1,8 @@
 import { MAX_TRANSLATION_SEGMENT_CHARS } from "../../contracts/index.js";
-import { normalizeProviderHost } from "./request-policy.js";
+import {
+  MAX_PROVIDER_RESPONSE_BODY_CHARS,
+  normalizeProviderHost,
+} from "./request-policy.js";
 import { ProviderInvocationError } from "./types.js";
 import type {
   ProviderAdapter,
@@ -147,6 +150,12 @@ export const createOpenAiCompatibleProvider = (
       };
     },
     parseResponse(response): ProviderParseResult {
+      if (response.bodyText.length > MAX_PROVIDER_RESPONSE_BODY_CHARS) {
+        return {
+          ok: false,
+          error: invalidResponse("OPENAI_RESPONSE_TOO_LARGE"),
+        };
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(response.bodyText) as unknown;

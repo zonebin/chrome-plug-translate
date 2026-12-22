@@ -1,3 +1,4 @@
+import { MAX_TRANSLATION_SEGMENT_CHARS } from "../../contracts/index.js";
 import { ProviderInvocationError } from "./types.js";
 import type {
   ProviderAdapter,
@@ -7,6 +8,10 @@ import type {
   ProviderRequest,
   ProviderRequestTemplate,
 } from "./types.js";
+
+/** Upper bound for raw provider response bodies before JSON parsing (allows 6x escaping + wrapper overhead). */
+export const MAX_PROVIDER_RESPONSE_BODY_CHARS =
+  MAX_TRANSLATION_SEGMENT_CHARS * 8;
 
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/iu;

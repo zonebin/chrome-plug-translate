@@ -118,7 +118,13 @@ export class ProviderRegistry {
     if (this.#providers.has(adapter.id)) {
       throw new TypeError(`Provider "${adapter.id}" is already registered.`);
     }
-    this.#providers.set(adapter.id, adapter);
+    const normalizedHosts = Object.freeze(
+      adapter.hosts.map((host) => normalizeProviderHost(host)),
+    );
+    this.#providers.set(adapter.id, {
+      ...adapter,
+      hosts: normalizedHosts,
+    });
   }
 
   unregister(providerId: string): boolean {

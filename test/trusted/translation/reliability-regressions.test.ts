@@ -173,4 +173,56 @@ describe("translation lifecycle regressions", () => {
       "translated-auto",
     );
   });
+
+  it("enforces the stricter active global and per-session bounds across mixed policies", async () => {
+    const { executor, transport } = createExecutor([createFakeProvider()]);
+    const strict = makePolicy({
+      globalJobs: 1,
+      perSessionJobs: 1,
+      requestDeadlineMs: 30_000,
+      retry: { mode: "never" },
+    });
+    const relaxed = makePolicy({
+      globalJobs: 2,
+      perSessionJobs: 2,
+      requestDeadlineMs: 30_000,
+      retry: { mode: "never" },
+    });
+    const firstResponse = transport.enqueueDeferred();
+    const secondResponse = transport.enqueueDeferred();
+
+    const first = executor.execute(
+      makeJob({
+        jobId: "job-strict",
+        sessionId: "session-a",
+        segmentId: "seg-1",
+        sourceText: "First",
+      }),
+      strict,
+    );
+    const second = executor.execute(
+      makeJob({
+        jobId: "job-relaxed",
+        sessionId: "session-b",
+        segmentId: "seg-2",
+        sourceText: "Second",
+      }),
+      relaxed,
+    );
+    await flush();
+
+    expect(transport.requests).toHaveLength(1);
+    expect(executor.concurrencyStats.runningGlobal).toBe(1);
+    expect(executor.concurrencyStats.queued).toBe(1);
+
+    firstResponse.resolve(response("first-done"));
+    await flush();
+    expect(transport.requests).toHaveLength(2);
+
+    secondResponse.resolve(response("second-done"));
+    const results = await Promise.all([first, second]);
+    expect(results.every((result) => result.status === "translated")).toBe(true);
+    expect(executor.concurrencyStats.runningGlobal).toBe(0);
+    expect(executor.concurrencyStats.queued).toBe(0);
+  });
 });

@@ -35,6 +35,7 @@ export interface ConcurrencyStats {
 
 export class JobConcurrencyLimiter {
   #runningGlobal = 0;
+  readonly #running = new Map<symbol, ConcurrencySpec>();
   readonly #runningBySession = new Map<string, number>();
   readonly #queue: QueueEntry[] = [];
 
@@ -80,14 +81,29 @@ export class JobConcurrencyLimiter {
     if (spec.limits.globalJobs < 1 || spec.limits.perSessionJobs < 1) {
       return false;
     }
-    if (this.#runningGlobal >= spec.limits.globalJobs) {
+    let effectiveGlobalLimit = spec.limits.globalJobs;
+    let effectiveSessionLimit = spec.limits.perSessionJobs;
+    for (const active of this.#running.values()) {
+      if (active.limits.globalJobs < effectiveGlobalLimit) {
+        effectiveGlobalLimit = active.limits.globalJobs;
+      }
+      if (
+        active.sessionId === spec.sessionId &&
+        active.limits.perSessionJobs < effectiveSessionLimit
+      ) {
+        effectiveSessionLimit = active.limits.perSessionJobs;
+      }
+    }
+    if (this.#runningGlobal >= effectiveGlobalLimit) {
       return false;
     }
     const sessionRunning = this.#runningBySession.get(spec.sessionId) ?? 0;
-    return sessionRunning < spec.limits.perSessionJobs;
+    return sessionRunning < effectiveSessionLimit;
   }
 
   #start<T>(spec: ConcurrencySpec, task: () => Promise<T>): Promise<T> {
+    const token = Symbol("running");
+    this.#running.set(token, spec);
     this.#runningGlobal += 1;
     this.#runningBySession.set(
       spec.sessionId,
@@ -98,6 +114,7 @@ export class JobConcurrencyLimiter {
       try {
         return await task();
       } finally {
+        this.#running.delete(token);
         this.#runningGlobal -= 1;
         const remaining =
           (this.#runningBySession.get(spec.sessionId) ?? 1) - 1;
