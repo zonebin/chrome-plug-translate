@@ -130,3 +130,57 @@ test("id factory produces deterministic, safe unique IDs", () => {
   assert.equal(nextId(), "xsurface-2");
   assert.equal(createIdFactory("...")(), "ext-1");
 });
+
+test("default field IDs are slugified, valid and unique across repeated labels", () => {
+  const document = new FakeDocument();
+  const textA = createTextField({ document, label: "Endpoint URL", hint: "First hint" });
+  const textB = createTextField({ document, label: "Endpoint URL", hint: "Second hint" });
+  const textC = createTextField({ document, label: "  API / Key!  " });
+  const textD = createTextField({ document, label: "中文标签" });
+  const selectA = createSelectField({
+    document,
+    label: "Target Language",
+    hint: "Choose language",
+    options: [{ value: "en", label: "English" }]
+  });
+  const selectB = createSelectField({
+    document,
+    label: "Target Language",
+    options: [{ value: "zh", label: "Chinese" }]
+  });
+
+  const explicit = createTextField({
+    document,
+    id: "custom-input-1",
+    label: "Custom"
+  });
+  const colliding = createTextField({
+    document,
+    label: "Custom"
+  });
+
+  const controls = [
+    textA.input,
+    textB.input,
+    textC.input,
+    textD.input,
+    selectA.select,
+    selectB.select,
+    explicit.input,
+    colliding.input
+  ];
+  const ids = controls.map((control) => control.getAttribute("id"));
+  assert.equal(new Set(ids).size, ids.length, "generated and explicit IDs must be unique");
+  for (const id of ids) {
+    assert.match(id, /^[a-z][a-z0-9_-]*$/);
+  }
+  assert.equal(textA.label.getAttribute("for"), textA.input.getAttribute("id"));
+  assert.equal(textB.label.getAttribute("for"), textB.input.getAttribute("id"));
+  assert.equal(textA.input.getAttribute("aria-describedby"), textA.hint.getAttribute("id"));
+  assert.equal(textB.input.getAttribute("aria-describedby"), textB.hint.getAttribute("id"));
+  assert.equal(selectA.label.getAttribute("for"), selectA.select.getAttribute("id"));
+  assert.equal(selectB.label.getAttribute("for"), selectB.select.getAttribute("id"));
+  assert.equal(selectA.select.getAttribute("aria-describedby"), selectA.hint.getAttribute("id"));
+  assert.notEqual(textA.hint.getAttribute("id"), textB.hint.getAttribute("id"));
+  assert.notEqual(explicit.input.getAttribute("id"), colliding.input.getAttribute("id"));
+});

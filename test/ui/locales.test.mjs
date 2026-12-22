@@ -55,3 +55,23 @@ test("target-language direction is independent from the UI locale", () => {
   assert.equal(text.childNodes.length, 1);
   assert.equal(text.childNodes[0].nodeType, 3);
 });
+
+test("script subtags control direction across BCP 47 RTL and LTR scripts", () => {
+  for (const tag of [
+    "az-Arab",
+    "pa-Arab",
+    "pa-Arab-PK",
+    "en-Hebr",
+    "syr-Syrc",
+    "dv-Thaa",
+    "nqo-Nkoo",
+    "ff-Adlm",
+    "rhg-Rohg",
+    "ur_Aran"
+  ]) {
+    assert.equal(directionForLanguage(tag), "rtl", `expected RTL for ${tag}`);
+  }
+  assert.equal(directionForLanguage("ku-Latn"), "ltr");
+  assert.equal(directionForLanguage("pa-Guru"), "ltr");
+  assert.equal(directionForLanguage("en-x-arab"), "ltr");
+});

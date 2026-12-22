@@ -129,6 +129,10 @@ export function createHarness(options = {}) {
     maxConcurrent: options.maxConcurrent ?? 2,
     maxSourceLength: options.maxSourceLength ?? 2000,
     maxTranslationLength: options.maxTranslationLength ?? 2000,
+    ...(options.maxRecords !== undefined ? { maxRecords: options.maxRecords } : {}),
+    ...(options.maxQueueSize !== undefined ? { maxQueueSize: options.maxQueueSize } : {}),
+    ...(options.maxStateBytes !== undefined ? { maxStateBytes: options.maxStateBytes } : {}),
+    ...(options.overflowBehavior !== undefined ? { overflowBehavior: options.overflowBehavior } : {}),
     shouldTranslate: options.shouldTranslate ?? ((text) => !text.startsWith("skip"))
   });
   const diagnostics = [];

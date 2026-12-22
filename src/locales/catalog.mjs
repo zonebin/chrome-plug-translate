@@ -60,10 +60,64 @@ const RTL_LANGUAGE_CODES = new Set([
   "yi"
 ]);
 
-function languageBase(locale) {
+const RTL_SCRIPT_CODES = new Set([
+  "adlm",
+  "arab",
+  "aran",
+  "avst",
+  "chrs",
+  "elym",
+  "hatr",
+  "hebr",
+  "hung",
+  "khar",
+  "lydi",
+  "mand",
+  "mani",
+  "mend",
+  "merc",
+  "mero",
+  "narb",
+  "nbat",
+  "nkoo",
+  "orkh",
+  "palm",
+  "phli",
+  "phlp",
+  "phnx",
+  "prti",
+  "rohg",
+  "samr",
+  "sarb",
+  "sogd",
+  "sogo",
+  "syrc",
+  "thaa",
+  "yezi"
+]);
+
+function normalizeTag(locale) {
   if (typeof locale !== "string") return "";
-  const normalized = locale.trim().replaceAll("_", "-").toLowerCase();
-  return normalized.split("-")[0] ?? "";
+  return locale.trim().replaceAll("_", "-").toLowerCase();
+}
+
+function languageBase(locale) {
+  return normalizeTag(locale).split("-")[0] ?? "";
+}
+
+function languageScript(locale) {
+  const parts = normalizeTag(locale).split("-").filter(Boolean);
+  if (parts.length < 2) return "";
+  let index = 1;
+  // Skip optional BCP 47 extlang subtags (up to three 3-letter subtags).
+  for (let count = 0; count < 3 && index < parts.length; count += 1) {
+    if (/^[a-z]{3}$/.test(parts[index])) index += 1;
+    else break;
+  }
+  if (index < parts.length && /^[a-z]{4}$/.test(parts[index])) {
+    return parts[index];
+  }
+  return "";
 }
 
 export function resolveUiLocale(locale, fallbackLocale = "en") {
@@ -74,9 +128,15 @@ export function resolveUiLocale(locale, fallbackLocale = "en") {
 }
 
 export function directionForLanguage(language, fallback = "ltr") {
-  const base = languageBase(language);
+  const normalized = normalizeTag(language);
+  const base = normalized.split("-")[0] ?? "";
+  const validBase = SUPPORTED_LOCALES.includes(base) || /^[a-z]{2,3}$/.test(base);
+  const script = validBase ? languageScript(normalized) : "";
+  if (script) {
+    return RTL_SCRIPT_CODES.has(script) ? "rtl" : "ltr";
+  }
   if (RTL_LANGUAGE_CODES.has(base)) return "rtl";
-  if (SUPPORTED_LOCALES.includes(base) || /^[a-z]{2,3}$/.test(base)) return "ltr";
+  if (validBase) return "ltr";
   return fallback === "rtl" ? "rtl" : "ltr";
 }
 

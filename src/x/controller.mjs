@@ -1,5 +1,35 @@
 import { BlockIdentityRegistry } from "./identity.mjs";
+import { DEFAULT_X_BUDGETS } from "./policy.mjs";
 import { normalizeSourceText, sourceContentVersion, validateSettingsSnapshot } from "./version.mjs";
+
+const textEncoder = new TextEncoder();
+
+function byteLength(value) {
+  return typeof value === "string" && value ? textEncoder.encode(value).byteLength : 0;
+}
+
+function validateBudgetInteger(value, fallback, name) {
+  const resolved = value === undefined ? fallback : value;
+  if (!Number.isSafeInteger(resolved) || resolved < 1) {
+    throw new TypeError(`${name} must be a positive integer`);
+  }
+  return resolved;
+}
+
+function resolveBudgets(policy) {
+  const overflowBehavior = policy.overflowBehavior === undefined
+    ? DEFAULT_X_BUDGETS.overflowBehavior
+    : policy.overflowBehavior;
+  if (overflowBehavior !== "skip" && overflowBehavior !== "evict-oldest") {
+    throw new TypeError('policy.overflowBehavior must be "skip" or "evict-oldest"');
+  }
+  return Object.freeze({
+    maxRecords: validateBudgetInteger(policy.maxRecords, DEFAULT_X_BUDGETS.maxRecords, "policy.maxRecords"),
+    maxQueueSize: validateBudgetInteger(policy.maxQueueSize, DEFAULT_X_BUDGETS.maxQueueSize, "policy.maxQueueSize"),
+    maxStateBytes: validateBudgetInteger(policy.maxStateBytes, DEFAULT_X_BUDGETS.maxStateBytes, "policy.maxStateBytes"),
+    overflowBehavior
+  });
+}
 
 function safeErrorCode(error) {
   const code = typeof error?.code === "string" ? error.code : "";
@@ -61,6 +91,7 @@ export class XArticleController {
     this.renderer = renderer;
     this.translate = translate;
     this.policy = policy;
+    this.budgets = resolveBudgets(policy);
     this.identityRegistry = identityRegistry;
     this.scheduleMicrotask = scheduleMicrotask;
     this.describeFailure = typeof describeFailure === "function" ? describeFailure : () => "";
@@ -69,6 +100,7 @@ export class XArticleController {
 
     this.records = new Map();
     this.queue = [];
+    this.stateBytes = 0;
     this.activeJobs = 0;
     this.requestSequence = 0;
     this.sessionGeneration = 0;
@@ -120,8 +152,7 @@ export class XArticleController {
 
   #changeSettings(next) {
     this.#cancelAll({ removeViews: true });
-    this.records.clear();
-    this.queue.length = 0;
+    this.#clearRecords();
     this.settings = next;
     this.#disconnectObserver();
     this.container = null;
@@ -137,8 +168,7 @@ export class XArticleController {
     if (this.destroyed || !this.started) return;
     this.sessionGeneration += 1;
     this.#cancelAll({ removeViews: true });
-    this.records.clear();
-    this.queue.length = 0;
+    this.#clearRecords();
     this.#disconnectObserver();
     this.container = null;
     if (!this.suspended && this.settings.enabled) this.#connectAndScan();
@@ -169,11 +199,26 @@ export class XArticleController {
       return false;
     }
     record.state = "idle";
+    if (!this.#enqueue(record)) {
+      record.state = "failed";
+      return false;
+    }
     record.failureText = "";
+    record.errorCode = "";
+    this.#setRecordBytes(record, byteLength(record.sourceText));
     this.#destroyView(record);
-    this.#enqueue(record);
     this.#pump();
     return true;
+  }
+
+  getBudgetState() {
+    this.#compactQueue();
+    return Object.freeze({
+      records: this.records.size,
+      queue: this.queue.length,
+      bytes: this.stateBytes,
+      limits: this.budgets
+    });
   }
 
   getSnapshot() {
@@ -193,8 +238,7 @@ export class XArticleController {
     if (this.destroyed) return;
     this.sessionGeneration += 1;
     this.#cancelAll({ removeViews: true });
-    this.records.clear();
-    this.queue.length = 0;
+    this.#clearRecords();
     this.#disconnectObserver();
     this.pendingMutations.length = 0;
     this.pendingViewRepair = false;
@@ -244,6 +288,9 @@ export class XArticleController {
     }
     for (const record of Array.from(this.records.values())) {
       if (!liveIds.has(record.blockId)) this.#removeRecord(record);
+    }
+    for (const record of Array.from(this.records.values())) {
+      this.#repairView(record, { restoreDetached: false });
     }
     this.#pump();
   }
@@ -303,7 +350,24 @@ export class XArticleController {
       return;
     }
 
+    const sourceBytes = byteLength(text);
+    const isNewRecord = !record;
     if (!record) {
+      if (
+        this.records.size + 1 > this.budgets.maxRecords
+        || this.stateBytes + sourceBytes > this.budgets.maxStateBytes
+      ) {
+        const reason = this.records.size + 1 > this.budgets.maxRecords ? "record-limit" : "byte-limit";
+        const madeRoom = this.#evictForBudget({
+          incomingRecords: 1,
+          incomingBytes: sourceBytes,
+          reason
+        });
+        if (!madeRoom) {
+          this.#diagnostic("X_BUDGET_EXCEEDED", reason);
+          return;
+        }
+      }
       record = {
         blockId,
         block,
@@ -315,12 +379,28 @@ export class XArticleController {
         translatedText: "",
         failureText: "",
         errorCode: "",
+        stateBytes: 0,
         job: null,
         view: null,
         queueRevision: 0
       };
       this.records.set(blockId, record);
+      this.#setRecordBytes(record, sourceBytes);
     } else {
+      const neededDelta = sourceBytes - record.stateBytes;
+      if (this.stateBytes + neededDelta > this.budgets.maxStateBytes) {
+        const madeRoom = this.#evictForBudget({
+          incomingRecords: 0,
+          incomingBytes: neededDelta,
+          excludeRecord: record,
+          reason: "byte-limit"
+        });
+        if (!madeRoom) {
+          this.#diagnostic("X_BUDGET_EXCEEDED", "byte-limit");
+          this.#removeRecord(record);
+          return;
+        }
+      }
       this.#cancelJob(record);
       this.#destroyView(record);
       record.block = block;
@@ -333,16 +413,98 @@ export class XArticleController {
       record.failureText = "";
       record.errorCode = "";
       record.queueRevision += 1;
+      this.#setRecordBytes(record, sourceBytes);
     }
-    this.#enqueue(record);
+    if (!this.#enqueue(record) && isNewRecord) {
+      this.#removeRecord(record);
+    }
   }
 
   #enqueue(record) {
-    if (record.state !== "idle" || record.job) return;
+    if (record.state !== "idle" || record.job) return true;
+    if (this.queue.length >= this.budgets.maxQueueSize) {
+      this.#compactQueue();
+    }
+    if (this.queue.length >= this.budgets.maxQueueSize) {
+      if (this.budgets.overflowBehavior === "evict-oldest") {
+        const oldest = this.queue.shift();
+        const oldestRecord = oldest ? this.records.get(oldest.blockId) : null;
+        if (oldestRecord && oldestRecord !== record) {
+          this.#diagnostic("X_BUDGET_EVICTED", "queue-limit");
+          this.#removeRecord(oldestRecord);
+        }
+      }
+      if (this.queue.length >= this.budgets.maxQueueSize) {
+        this.#diagnostic("X_BUDGET_EXCEEDED", "queue-limit");
+        return false;
+      }
+    }
     record.state = "queued";
     record.queueRevision += 1;
     const revision = record.queueRevision;
     this.queue.push({ blockId: record.blockId, revision });
+    return true;
+  }
+
+  #compactQueue() {
+    if (!this.queue.length) return;
+    const next = [];
+    for (const item of this.queue) {
+      const record = this.records.get(item.blockId);
+      if (record && record.queueRevision === item.revision && record.state === "queued") {
+        next.push(item);
+      }
+    }
+    this.queue = next;
+  }
+
+  #setRecordBytes(record, nextBytes) {
+    const safeBytes = Math.max(0, nextBytes);
+    this.stateBytes = Math.max(0, this.stateBytes - record.stateBytes + safeBytes);
+    record.stateBytes = safeBytes;
+  }
+
+  #clearRecords() {
+    this.records.clear();
+    this.queue.length = 0;
+    this.stateBytes = 0;
+  }
+
+  #evictForBudget({
+    incomingRecords = 0,
+    incomingBytes = 0,
+    excludeRecord = null,
+    reason = "record-limit"
+  } = {}) {
+    if (this.budgets.overflowBehavior !== "evict-oldest") return false;
+    const needsSpace = () => (
+      this.records.size + incomingRecords > this.budgets.maxRecords
+      || this.stateBytes + incomingBytes > this.budgets.maxStateBytes
+    );
+    if (!needsSpace()) return true;
+
+    let evicted = false;
+    const evictPass = (allowQueued, allowRunning) => {
+      for (const candidate of Array.from(this.records.values())) {
+        if (!needsSpace()) break;
+        if (candidate === excludeRecord) continue;
+        if (!allowRunning && candidate.state === "running") continue;
+        if (!allowQueued && candidate.state === "queued") continue;
+        this.#removeRecord(candidate);
+        evicted = true;
+      }
+    };
+
+    // Prefer evicting settled/inactive records before interrupting queued or running jobs.
+    evictPass(false, false);
+    if (needsSpace()) evictPass(true, false);
+    if (needsSpace()) evictPass(true, true);
+
+    if (evicted) {
+      this.#compactQueue();
+      this.#diagnostic("X_BUDGET_EVICTED", reason);
+    }
+    return !needsSpace();
   }
 
   #pump() {
@@ -414,11 +576,29 @@ export class XArticleController {
       return;
     }
     const record = job.record;
+    const nextBytes = byteLength(record.sourceText) + byteLength(translatedText);
+    const delta = nextBytes - record.stateBytes;
+    if (this.stateBytes + delta > this.budgets.maxStateBytes) {
+      const madeRoom = this.#evictForBudget({
+        incomingRecords: 0,
+        incomingBytes: delta,
+        excludeRecord: record,
+        reason: "byte-limit"
+      });
+      if (!madeRoom) {
+        this.#diagnostic("X_BUDGET_EXCEEDED", "byte-limit");
+        const error = new Error("Translation state exceeded byte budget");
+        error.code = "STATE_BUDGET_EXCEEDED";
+        this.#onFailed(job, error);
+        return;
+      }
+    }
     record.job = null;
     record.state = "translated";
     record.translatedText = translatedText;
     record.failureText = "";
     record.errorCode = "";
+    this.#setRecordBytes(record, nextBytes);
     this.#render(record);
     this.#finishJob(job);
     this.#pump();
@@ -437,11 +617,29 @@ export class XArticleController {
     } catch {
       failureText = "";
     }
+    let nextBytes = byteLength(record.sourceText) + byteLength(failureText);
+    const delta = nextBytes - record.stateBytes;
+    if (this.stateBytes + delta > this.budgets.maxStateBytes) {
+      const madeRoom = this.#evictForBudget({
+        incomingRecords: 0,
+        incomingBytes: delta,
+        excludeRecord: record,
+        reason: "byte-limit"
+      });
+      if (!madeRoom) {
+        if (errorCode !== "STATE_BUDGET_EXCEEDED") {
+          this.#diagnostic("X_BUDGET_EXCEEDED", "byte-limit");
+        }
+        failureText = "";
+        nextBytes = byteLength(record.sourceText);
+      }
+    }
     record.job = null;
     record.state = "failed";
     record.translatedText = "";
     record.failureText = failureText;
     record.errorCode = errorCode;
+    this.#setRecordBytes(record, nextBytes);
     this.#render(record);
     this.#finishJob(job);
     this.#pump();
@@ -531,6 +729,7 @@ export class XArticleController {
         record.translatedText = "";
         record.failureText = "";
         record.errorCode = "";
+        this.#setRecordBytes(record, byteLength(record.sourceText));
         this.#destroyView(record);
       }
     }
@@ -550,6 +749,7 @@ export class XArticleController {
     record.queueRevision += 1;
     this.#cancelJob(record);
     this.#destroyView(record);
+    this.#setRecordBytes(record, 0);
     this.records.delete(record.blockId);
   }
 
@@ -598,20 +798,52 @@ export class XArticleController {
       this.#reconcileBlock(block);
     }
     for (const record of Array.from(this.records.values())) {
-      if (!this.host.isBlockConnected(record.block)) this.#removeRecord(record);
-    }
-    if (needsViewRepair || mutations.length === 0) {
-      for (const record of this.records.values()) {
-        if (
-          (record.state === "translated" || record.state === "failed")
-          && (!record.view || !record.view.element?.isConnected)
-        ) {
-          record.view = null;
-          this.#render(record);
-        }
+      if (
+        !this.host.isBlockConnected(record.block)
+        || !this.host.isInArticle(record.block, this.container)
+      ) {
+        this.#removeRecord(record);
       }
     }
+    const restoreDetached = needsViewRepair || mutations.length === 0;
+    for (const record of Array.from(this.records.values())) {
+      this.#repairView(record, { restoreDetached });
+    }
     this.#pump();
+  }
+
+  #repairView(record, { restoreDetached = false } = {}) {
+    if (!record) return;
+    if (record.state !== "running" && record.state !== "translated" && record.state !== "failed") return;
+    const block = record.block;
+    if (!this.host.isBlockConnected(block) || !this.host.isInArticle(block, this.container)) {
+      this.#removeRecord(record);
+      return;
+    }
+    const element = record.view?.element;
+    if (!element || !element.isConnected) {
+      if (restoreDetached && (record.state === "translated" || record.state === "failed")) {
+        record.view = null;
+        this.#render(record);
+      }
+      return;
+    }
+    if (element.parentNode === block.parentNode && element.previousElementSibling === block) {
+      return;
+    }
+    try {
+      if (typeof block.after === "function") {
+        block.after(element);
+      } else if (block.parentNode && typeof block.parentNode.insertBefore === "function") {
+        block.parentNode.insertBefore(element, block.nextSibling ?? null);
+      } else {
+        this.#destroyView(record);
+        this.#render(record);
+      }
+    } catch {
+      this.#destroyView(record);
+      this.#render(record);
+    }
   }
 
   #handleUnavailable(reason) {
@@ -621,8 +853,7 @@ export class XArticleController {
     }
     if (this.records.size || this.queue.length) {
       this.#cancelAll({ removeViews: true });
-      this.records.clear();
-      this.queue.length = 0;
+      this.#clearRecords();
     }
     this.#disconnectObserver();
     this.container = null;
