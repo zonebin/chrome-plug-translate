@@ -1154,11 +1154,12 @@
   })();
 
   function applySettingsUpdate(rawSettings) {
-    const prevSig = settings ? `${settings.targetLang}|${settings.provider}|${settings.model}` : '';
+    const prevSig = settings ? `${settings.sourceLang || 'auto'}|${settings.targetLang}|${settings.provider}|${settings.model}` : '';
     const safe = toPublicSettings(rawSettings || settings || {});
     settings = safe;
-    const nextSig = `${safe.targetLang}|${safe.provider}|${safe.model}`;
-    if (prevSig && prevSig !== nextSig) {
+    const nextSig = `${safe.sourceLang || 'auto'}|${safe.targetLang}|${safe.provider}|${safe.model}`;
+    const langOrSourceChanged = prevSig && prevSig !== nextSig;
+    if (langOrSourceChanged) {
       transCache.clear();
       failedKeys.clear();
       cooldownUntil = 0;
@@ -1172,6 +1173,12 @@
       if (isVideoPage()) {
         ensureBottom();
         if (!sentences.length) acquireAndLoad();
+        else if (langOrSourceChanged && prevSig.split('|')[0] !== nextSig.split('|')[0]) {
+          // 源语言切换时重新获取对应字幕轨道
+          cues = [];
+          sentences = [];
+          acquireAndLoad();
+        }
       }
     }
     applyBottomStyles();
@@ -1687,10 +1694,11 @@
 
   /* ---------------- 缓存持久化 ---------------- */
   function cachePrefix(videoId) {
+    const src = (settings && settings.sourceLang) || 'auto';
     const lang = (settings && settings.targetLang) || '简体中文';
     const prov = (settings && settings.provider) || 'google';
     const model = (settings && settings.model) || '';
-    return `${videoId}:${lang}:${prov}:${model}:`;
+    return `${videoId}:${src}:${lang}:${prov}:${model}:`;
   }
 
   async function loadCacheFor(videoId) {
@@ -1817,26 +1825,49 @@
         diag('拦截到字幕请求 ' + intercepted.length + ' 条', true);
       }
 
-      // --- Stage B: 拦截缓存中找目标轨道 ---
+      // --- Stage B: 拦截缓存中找目标轨道（严格按源语言/英文优先，排除目标语言）---
       let got = [];
+      let fallbackIntercepted = [];
+      let fallbackInterceptedLang = '';
       if (intercepted.length) {
-        got = pickFromIntercepted(intercepted);
+        const picked = pickFromIntercepted(intercepted, { allowFallback: false });
+        if (picked.cues.length) {
+          got = picked.cues;
+          diag('已拦截字幕轨道: ' + (picked.track.lang || '?') + (picked.track.kind === 'asr' ? ' (自动)' : ' (人工)'), true);
+        } else {
+          const fb = pickFromIntercepted(intercepted, { allowFallback: true });
+          if (fb.cues.length) {
+            fallbackIntercepted = fb.cues;
+            fallbackInterceptedLang = fb.track.lang || '?';
+            diag('拦截轨道语言为 ' + fallbackInterceptedLang + '，尝试改拉更匹配源语言的轨道…', true);
+          }
+        }
       }
 
-      // --- Stage C: refetch HTML + timedtext（旧路径，部分视频可用）---
+      // --- Stage C: refetch HTML + timedtext（优先选中英文字幕或用户指定的 sourceLang）---
       if (!got.length) {
-        diag('拦截无结果，尝试直接拉取…', true);
+        diag('拦截无匹配轨道，尝试直接拉取…', true);
         let tracks = await tracksFromBridge(1200);
         if (isStale()) return;
         if (!tracks.length) tracks = await tracksFromRefetch();
         if (isStale()) return;
         if (tracks.length) {
           const track = pickTrack(tracks);
-          diag('选中轨道 ' + (track.vssId || track.languageCode || '?') + (track.kind === 'asr' ? ' (自动)' : ''), true);
-          got = await fetchTimedText(track.baseUrl, false);
-          if (isStale()) return;
-          if (!got.length) got = await fetchTimedText(track.baseUrl, true);
-          if (isStale()) return;
+          if (track) {
+            diag('选中轨道 ' + (track.languageCode || track.vssId || '?') + (track.kind === 'asr' ? ' (自动)' : ' (人工)'), true);
+            got = await fetchTimedText(track.baseUrl, true);
+            if (isStale()) return;
+            if (!got.length) got = await fetchTimedText(track.baseUrl, false);
+            if (isStale()) return;
+            if (!got.length) {
+              const potRes = await bridgeRequest({ __dshYTRequest: 'borrowPot', url: track.baseUrl }, '__dshYTPot', 1500);
+              if (isStale()) return;
+              if (potRes && potRes.url && potRes.url !== track.baseUrl) {
+                got = await fetchTimedText(potRes.url, true);
+                if (isStale()) return;
+              }
+            }
+          }
         }
       }
 
@@ -1852,6 +1883,12 @@
         diag('尝试打开转录稿面板…', true);
         got = await fetchViaPanel();
         if (isStale()) return;
+      }
+
+      // --- Stage F: 仅当直接拉取全失败时，才退回已拦截到的非首选语言轨道 ---
+      if (!got.length && fallbackIntercepted.length) {
+        diag('回退使用已拦截字幕轨道: ' + fallbackInterceptedLang, true);
+        got = fallbackIntercepted;
       }
 
       if (!got.length) {
@@ -1971,19 +2008,110 @@
     });
   }
 
-  // 从拦截缓存里选轨道（优先人工字幕）
-  function pickFromIntercepted(items) {
-    if (!items || !items.length) return [];
-    // 过滤：本视频、非翻译轨（tlang 空）
-    const local = items.filter((it) => it.v === currentVideoId && !it.tlang);
-    if (!local.length) return [];
-    const manual = local.filter((it) => it.kind !== 'asr');
-    const chosen = manual[0] || local[0];
+  const TARGET_LANG_CODE_MAP = {
+    '简体中文': 'zh-cn',
+    '繁體中文': 'zh-tw',
+    'English': 'en',
+    '日本語': 'ja',
+    '한국어': 'ko',
+    'Español': 'es',
+    'Français': 'fr',
+    'Deutsch': 'de',
+    'Русский': 'ru',
+    'Português': 'pt',
+    'Italiano': 'it',
+    'العربية': 'ar',
+    'हिन्दी': 'hi',
+    'ไทย': 'th',
+    'Tiếng Việt': 'vi',
+    'Bahasa Indonesia': 'id'
+  };
+
+  function normLangCode(code) {
+    const v = String(code || '').trim().toLowerCase().replace(/_/g, '-');
+    if (v === 'zh-hans' || v === 'zh-sg') return 'zh-cn';
+    if (v === 'zh-hant' || v === 'zh-hk' || v === 'zh-mo') return 'zh-tw';
+    return v;
+  }
+
+  function langMatches(trackCode, wantCode) {
+    const t = normLangCode(trackCode);
+    const w = normLangCode(wantCode);
+    if (!t || !w) return false;
+    if (t === w) return true;
+    const tBase = t.split('-')[0];
+    const wBase = w.split('-')[0];
+    // 中文区分简繁（避免 zh-tw 与 zh-cn 误配，仅当 want='zh' 时通配）
+    if (wBase === 'zh' && w !== 'zh') return false;
+    return tBase === wBase;
+  }
+
+  function isManualTrack(track) {
+    if (!track || track.kind === 'asr') return false;
+    if (track.vssId) {
+      return track.vssId.indexOf('.') === 0 && track.vssId.indexOf('-t') < 0;
+    }
+    return true;
+  }
+
+  // 统一选轨逻辑：
+  // 1. 排除 YouTube 自动翻译轨（tlang 非空）。
+  // 2. 若用户显式设置了 sourceLang（非 auto），优先该语言（人工 > 自动），allowFallback=false 时不匹配则返回 null。
+  // 3. 若为 auto：避开目标语言（避免把中文译文当原文再翻译成中文），优先英文人工 > 英文自动 > 其他非目标人工 > 其他非目标自动。
+  function selectPreferredTrack(tracks, opts) {
+    const allowFallback = !opts || opts.allowFallback !== false;
+    if (!tracks || !tracks.length) return null;
+    const sourceLang = normLangCode((opts && opts.sourceLang) || (settings && settings.sourceLang) || 'auto');
+    const targetName = (opts && opts.targetLang) || (settings && settings.targetLang) || '简体中文';
+    const targetCode = TARGET_LANG_CODE_MAP[targetName] || '';
+
+    const clean = tracks.filter((t) => t && !t.tlang);
+    if (!clean.length) return null;
+    const getCode = (t) => t.languageCode || t.lang || '';
+
+    if (sourceLang && sourceLang !== 'auto') {
+      const exactManual = clean.find((t) => isManualTrack(t) && normLangCode(getCode(t)) === sourceLang);
+      if (exactManual) return exactManual;
+      const baseManual = clean.find((t) => isManualTrack(t) && langMatches(getCode(t), sourceLang));
+      if (baseManual) return baseManual;
+      const exactAsr = clean.find((t) => !isManualTrack(t) && normLangCode(getCode(t)) === sourceLang);
+      if (exactAsr) return exactAsr;
+      const baseAsr = clean.find((t) => !isManualTrack(t) && langMatches(getCode(t), sourceLang));
+      if (baseAsr) return baseAsr;
+      return allowFallback ? (clean.find(isManualTrack) || clean[0]) : null;
+    }
+
+    // auto 模式：先剔除与目标语言相同的轨道（除非只剩目标语言轨道）
+    const nonTarget = targetCode
+      ? clean.filter((t) => !langMatches(getCode(t), targetCode))
+      : clean;
+    const pool = nonTarget.length ? nonTarget : clean;
+
+    const wantEnglish = !targetCode || !langMatches('en', targetCode);
+    if (wantEnglish) {
+      const enManual = pool.find((t) => isManualTrack(t) && langMatches(getCode(t), 'en'));
+      if (enManual) return enManual;
+      const enAsr = pool.find((t) => !isManualTrack(t) && langMatches(getCode(t), 'en'));
+      if (enAsr) return enAsr;
+      if (!allowFallback) return null;
+    }
+
+    if (!allowFallback && nonTarget.length === 0) return null;
+    return pool.find(isManualTrack) || pool[0];
+  }
+
+  // 从拦截缓存里选轨道（返回 { track, cues }）
+  function pickFromIntercepted(items, opts) {
+    if (!items || !items.length) return { track: null, cues: [] };
+    const local = items.filter((it) => it && it.v === currentVideoId && !it.tlang);
+    if (!local.length) return { track: null, cues: [] };
+    const chosen = selectPreferredTrack(local, opts);
+    if (!chosen) return { track: null, cues: [] };
     try {
       const j = JSON.parse(chosen.raw);
-      return cuesFromJson3(j);
+      return { track: chosen, cues: cuesFromJson3(j) };
     } catch (e) {
-      return [];
+      return { track: chosen, cues: [] };
     }
   }
 
@@ -2034,22 +2162,19 @@
   }
 
   function pickTrack(tracks) {
-    if (!tracks || !tracks.length) return null;
-    const manual = tracks.filter((t) => t.vssId && t.vssId.indexOf('.') === 0 && t.vssId.indexOf('-t') < 0);
-    const asr = tracks.filter((t) => t.kind === 'asr');
-    return manual[0] || asr[0] || tracks[0];
+    return selectPreferredTrack(tracks, { allowFallback: true });
   }
 
   /* ---------- Path 1/2: timedtext ---------- */
 
   async function fetchTimedText(baseUrl, asJson3) {
     try {
-      let url = baseUrl;
+      const u = new URL(baseUrl);
+      u.searchParams.delete('tlang'); // 确保不会误拉 YouTube 自动翻译轨作为原文
       if (asJson3) {
-        const u = new URL(baseUrl);
         u.searchParams.set('fmt', 'json3');
-        url = u.toString();
       }
+      const url = u.toString();
       const resp = await fetch(url, { credentials: 'include' });
       if (!resp.ok) return [];
       const text = await resp.text();
@@ -2089,7 +2214,9 @@
       const { apiKey, visitorData, clientVersion, idToken, params } = extractInnertube(html);
       if (!apiKey || !params) return [];
 
-      const context = { client: { clientName: 'WEB', clientVersion, hl: 'zh-CN', gl: 'US' } };
+      const sourceLangPref = normLangCode((settings && settings.sourceLang) || 'auto');
+      const hl = (sourceLangPref && sourceLangPref !== 'auto') ? sourceLangPref : 'en';
+      const context = { client: { clientName: 'WEB', clientVersion, hl, gl: 'US' } };
       const headers = {
         'Content-Type': 'application/json',
         'X-Youtube-Client-Name': '1',

@@ -11,6 +11,7 @@
     apiKey: $('apiKey'),
     baseUrl: $('baseUrl'),
     model: $('model'),
+    sourceLang: $('sourceLang'),
     targetLang: $('targetLang'),
     autoFallbackToGoogle: $('autoFallbackToGoogle'),
     showOriginal: $('showOriginal'),
@@ -39,6 +40,7 @@
   els.apiKey.value = settings.apiKey || '';
   els.baseUrl.value = settings.baseUrl || '';
   els.model.value = settings.model || '';
+  if (els.sourceLang) els.sourceLang.value = settings.sourceLang || 'auto';
   els.targetLang.value = settings.targetLang;
   if (els.autoFallbackToGoogle) {
     els.autoFallbackToGoogle.checked = Boolean(settings.autoFallbackToGoogle);
@@ -80,6 +82,7 @@
       apiKey: els.apiKey.value.trim(),
       baseUrl: els.baseUrl.value.trim(),
       model: els.model.value.trim(),
+      sourceLang: els.sourceLang ? els.sourceLang.value : 'auto',
       targetLang: els.targetLang.value,
       showOriginal: els.showOriginal.checked,
       showTranslation: els.showTranslation.checked,
