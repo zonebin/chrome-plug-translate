@@ -771,3 +771,77 @@ test('expired leases reject both stale envelopes and freshly timestamped late wo
   assert.equal(translationHooks[0].signal.aborted, true);
   assert.equal(translationHooks[0].signal.reason, 'LEASE_EXPIRED');
 });
+
+test('a rejected translation scheduler fails the request without leaking internal errors', async () => {
+  const { send, leaseManager, siteCtx } = setup();
+  const lease = await send(
+    MESSAGE_TYPES.LEASE_OPEN,
+    { contentId: 'video-a', contentVersion: 'v1' },
+    siteSender(),
+  );
+  const leaseId = lease.value.lease.leaseId;
+  let capturedSignal = null;
+  const response = await send(
+    MESSAGE_TYPES.TRANSLATION_SUBMIT,
+    { leaseId, contentId: 'video-a', contentVersion: 'v1', text: 'schedule failure' },
+    siteSender(),
+    {
+      onTranslationRequested: async (_work, signal) => {
+        capturedSignal = signal;
+        throw new Error(`scheduler failed with ${FAKE_SECRET}`);
+      },
+    },
+    { id: 'hook-fail-1' },
+  );
+  assert.deepEqual(response, {
+    ok: false,
+    id: 'hook-fail-1',
+    error: {
+      code: 'TRANSLATION_UNAVAILABLE',
+      message: 'Translation work could not be scheduled.',
+    },
+  });
+  assert.equal(JSON.stringify(response).includes(FAKE_SECRET), false);
+  assert.ok(capturedSignal);
+  assert.equal(leaseManager.stats().activeRequests, 0);
+
+  assert.throws(
+    () =>
+      leaseManager.completeRequest(
+        siteCtx,
+        { leaseId, requestId: 'hook-fail-1' },
+        () => 'must-not-commit',
+      ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+});
+
+test('optional trusted services report UNAVAILABLE rather than partially executing', async () => {
+  const base = setup();
+  const service = createMessageService({
+    settingsStore: base.settingsStore,
+    secretVault: base.vault,
+    leaseManager: base.leaseManager,
+    policy: base.policy,
+    clock: base.clock,
+  });
+
+  for (const [index, [type, payload]] of [
+    [MESSAGE_TYPES.CONNECTION_TEST_RUN, { providerId: 'openai' }],
+    [MESSAGE_TYPES.PERMISSIONS_STATUS, {}],
+    [MESSAGE_TYPES.PERMISSIONS_REQUEST, { origin: 'https://api.example.com' }],
+    [MESSAGE_TYPES.PERMISSIONS_REVOKE, { origin: 'https://api.example.com' }],
+  ].entries()) {
+    const envelope = buildEnvelope(type, payload, {
+      id: `unavailable-${index + 1}`,
+      now: base.clock.now(),
+    });
+    const response = await service.handle(envelope, extensionSender());
+    assert.equal(response.ok, false);
+    assert.equal(response.error.code, 'UNAVAILABLE');
+  }
+  assert.equal(base.memoryPermissions.calls.contains.length, 0);
+  assert.equal(base.memoryPermissions.calls.request.length, 0);
+  assert.equal(base.memoryPermissions.calls.remove.length, 0);
+  assert.equal(base.probeCalls.length, 0);
+});

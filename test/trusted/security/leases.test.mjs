@@ -420,3 +420,99 @@ test('commit callbacks must be synchronous and stale commits are rejected after 
     (error) => error.code === 'REQUEST_STALE',
   );
 });
+
+test('page hide and navigation cleanup stay scoped to the tab or document', () => {
+  const { manager, context } = setup();
+  const otherContext = siteContext({
+    tabId: 9,
+    documentId: 'doc-9',
+    origin: 'https://x.com',
+  });
+  const leaseA = openLease(manager, context);
+  const requestA = openRequest(manager, context, leaseA, 'req-a');
+  const leaseB = openLease(manager, otherContext, 'article-1', 'v1');
+  const requestB = openRequest(manager, otherContext, leaseB, 'req-b');
+
+  assert.equal(manager.handlePageHidden(context), 1);
+  assert.equal(requestA.signal.aborted, true);
+  assert.equal(requestA.signal.reason, 'PAGE_HIDDEN');
+  assert.equal(requestB.signal.aborted, false);
+  assert.equal(manager.getLease(otherContext, leaseB.leaseId).leaseId, leaseB.leaseId);
+
+  assert.equal(manager.handleNavigation({ tabId: 9 }), 1);
+  assert.equal(requestB.signal.aborted, true);
+  assert.equal(requestB.signal.reason, 'NAVIGATION');
+  assert.deepEqual(manager.stats(), { leases: 0, activeRequests: 0, totalRequests: 0 });
+});
+
+test('lease id exhaustion and invalid abort controllers fail without leaking partial requests', () => {
+  const clock = createClock();
+  const contextA = siteContext({ tabId: 7, documentId: 'doc-1' });
+  const contextB = siteContext({ tabId: 9, documentId: 'doc-9', origin: 'https://x.com' });
+  const duplicateIds = createLeaseManager({
+    clock,
+    generateId: () => 'same-lease',
+    getSettingsVersion: () => 0,
+    leaseTtlMs: 1_000,
+  });
+  const firstLease = duplicateIds.openLease(contextA, {
+    contentId: 'video-a',
+    contentVersion: 'v1',
+  });
+  assert.throws(
+    () => duplicateIds.openLease(contextB, { contentId: 'article-1', contentVersion: 'v1' }),
+    (error) => error.code === 'LEASE_ID_UNAVAILABLE',
+  );
+  assert.equal(duplicateIds.getLease(contextA, firstLease.leaseId).leaseId, firstLease.leaseId);
+
+  const invalidController = createLeaseManager({
+    clock,
+    generateId: createIds(),
+    getSettingsVersion: () => 0,
+    leaseTtlMs: 1_000,
+    createAbortController: () => ({}),
+  });
+  const lease = invalidController.openLease(contextA, {
+    contentId: 'video-a',
+    contentVersion: 'v1',
+  });
+  assert.throws(
+    () =>
+      invalidController.openRequest(contextA, {
+        leaseId: lease.leaseId,
+        contentId: 'video-a',
+        contentVersion: 'v1',
+        requestId: 'req-1',
+      }),
+    (error) => error.code === 'REQUEST_CONTROLLER_INVALID',
+  );
+  assert.equal(invalidController.stats().activeRequests, 0);
+  assert.equal(invalidController.stats().totalRequests, 0);
+});
+
+test('failed requests are terminal for that request id and cannot commit', () => {
+  const { manager, context } = setup();
+  const lease = openLease(manager, context);
+  const request = openRequest(manager, context, lease, 'req-fail');
+  assert.deepEqual(
+    manager.failRequest(context, { leaseId: lease.leaseId, requestId: request.requestId }),
+    { failed: true },
+  );
+  assert.deepEqual(
+    manager.failRequest(context, { leaseId: lease.leaseId, requestId: request.requestId }),
+    { failed: false },
+  );
+  assert.throws(
+    () =>
+      manager.completeRequest(
+        context,
+        { leaseId: lease.leaseId, requestId: request.requestId },
+        () => 'must-not-commit',
+      ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.throws(
+    () => manager.failRequest(context, { leaseId: lease.leaseId, requestId: 'missing' }),
+    (error) => error.code === 'REQUEST_NOT_FOUND',
+  );
+});

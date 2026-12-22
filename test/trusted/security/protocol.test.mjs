@@ -6,6 +6,7 @@ import {
   assertRoleCapability,
   buildEnvelope,
   createErrorResponse,
+  resolveLimits,
   validateEnvelope,
 } from '../../../src/trusted/security/protocol.mjs';
 import {
@@ -287,4 +288,32 @@ test('error responses never expose internal messages or secret material', () => 
   assert.equal(redacted.error.code, 'AUTH_FAILED');
   assert.equal(JSON.stringify(redacted).includes(secret), false);
   assert.equal(JSON.stringify(redacted).includes('[REDACTED]'), true);
+});
+
+test('text byte limits count UTF-8 bytes rather than characters', () => {
+  const envelope = rawEnvelope(MESSAGE_TYPES.TRANSLATION_SUBMIT, {
+    leaseId: 'lease-1',
+    contentId: 'video-a',
+    contentVersion: 'v1',
+    text: '你好',
+  });
+  expectCode(
+    () => validateEnvelope(envelope, { limits: { maxTextBytes: 5 } }),
+    'OVERSIZED_TEXT',
+  );
+  assert.equal(
+    validateEnvelope(envelope, { limits: { maxTextBytes: 6 } }).payload.text,
+    '你好',
+  );
+});
+
+test('settings patches reject prototype keys and protocol limits are validated', () => {
+  const patch = JSON.parse('{"constructor":"polluted"}');
+  expectCode(
+    () => validateEnvelope(rawEnvelope(MESSAGE_TYPES.SETTINGS_COMMIT, { patch })),
+    'FORBIDDEN_FIELD',
+  );
+  assert.throws(() => resolveLimits({ unknownLimit: 1 }), TypeError);
+  assert.throws(() => resolveLimits({ maxEnvelopeBytes: 0 }), TypeError);
+  assert.throws(() => resolveLimits({ maxTextChars: 1.5 }), TypeError);
 });

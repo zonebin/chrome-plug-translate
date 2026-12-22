@@ -225,3 +225,58 @@ test('corrupt secret records fail closed for reads but remain clearable', async 
   const cleared = await vault.clearSecret('openai');
   assert.equal(cleared.cleared, true);
 });
+
+test('concurrent credential writes from two trusted vault instances do not corrupt or lose the record', async () => {
+  const { kv, clock, vault } = setup();
+  const secondVault = createSecretVault({
+    kv,
+    clock,
+    context: createTrustedExtensionContext(),
+  });
+  const firstValue = 'fake-concurrent-key-0001';
+  const secondValue = 'fake-concurrent-key-0002';
+  const results = await Promise.all([
+    vault.setSecret('openai', firstValue),
+    secondVault.setSecret('openai', secondValue),
+  ]);
+  assert.equal(results.every((result) => result.configured === true), true);
+  const finalValue = await vault.readSecret('openai');
+  assert.equal([firstValue, secondValue].includes(finalValue), true);
+  assert.equal((await vault.getStatus('openai')).configured, true);
+});
+
+test('a newly created vault can read and redact an existing stored credential', async () => {
+  const { kv, clock, vault } = setup();
+  await vault.setSecret('deepseek', FAKE_SECRET);
+  const reloaded = createSecretVault({
+    kv,
+    clock,
+    context: createTrustedExtensionContext(),
+  });
+  assert.equal(await reloaded.readSecret('deepseek'), FAKE_SECRET);
+  assert.equal(reloaded.redact(`error with ${FAKE_SECRET}`).includes(FAKE_SECRET), false);
+  assert.equal(JSON.stringify(await reloaded.getStatus('deepseek')).includes(FAKE_SECRET), false);
+});
+
+test('compare-and-set exhaustion fails credential writes without storing partial data', async () => {
+  const base = createMemoryKv();
+  const kv = {
+    getRaw: (key) => base.getRaw(key),
+    compareAndSet: async () => false,
+  };
+  const vault = createSecretVault({
+    kv,
+    clock: createClock(),
+    context: createTrustedExtensionContext(),
+    maxRetries: 2,
+  });
+  await assert.rejects(
+    vault.setSecret('openai', FAKE_SECRET),
+    (error) => error.code === 'SECRET_WRITE_FAILED',
+  );
+  assert.deepEqual(base.dump(), {});
+  assert.deepEqual(await vault.getStatus('openai'), {
+    providerId: 'openai',
+    configured: false,
+  });
+});

@@ -175,3 +175,63 @@ test('oversized settings snapshots are rejected before publication', async () =>
   );
   assert.equal((await store.getSnapshot()).version, 0);
 });
+
+test('compare-and-set exhaustion fails without publishing or notifying', async () => {
+  const base = createMemoryKv();
+  const kv = {
+    getRaw: (key) => base.getRaw(key),
+    compareAndSet: async () => false,
+  };
+  const store = createSettingsStore({ kv, clock: createClock(), maxRetries: 2 });
+  let notifications = 0;
+  store.subscribe(() => {
+    notifications += 1;
+  });
+  await assert.rejects(
+    store.commit({ enabled: true }),
+    (error) => error.code === 'SETTINGS_COMMIT_FAILED',
+  );
+  assert.equal(notifications, 0);
+  assert.deepEqual(await store.getSnapshot(), { version: 0, updatedAt: 0, settings: {} });
+  assert.deepEqual(base.dump(), {});
+});
+
+test('listener errors do not roll back a committed snapshot or block other listeners', async () => {
+  const { store } = setup();
+  store.subscribe(() => {
+    throw new Error('listener failure');
+  });
+  let observed = null;
+  store.subscribe((snapshot) => {
+    observed = snapshot;
+  });
+  const committed = await store.commit({ enabled: true });
+  assert.equal(committed.version, 1);
+  assert.deepEqual(observed, committed);
+  assert.equal((await store.getSnapshot()).settings.enabled, true);
+});
+
+test('invalid validator output is rejected without a version bump', async () => {
+  const { store } = setup({
+    validate() {
+      return null;
+    },
+  });
+  await assert.rejects(
+    store.commit({ enabled: true }),
+    (error) => error.code === 'SETTINGS_INVALID',
+  );
+  assert.equal((await store.getSnapshot()).version, 0);
+});
+
+test('site projection is fail-closed when no public keys are allowlisted', async () => {
+  const kv = createMemoryKv();
+  const store = createSettingsStore({ kv, clock: createClock() });
+  const snapshot = await store.commit({
+    enabled: true,
+    provider: 'deepseek',
+    targetLang: 'zh-CN',
+  });
+  const projected = store.projectForSite(snapshot);
+  assert.deepEqual(projected, { version: 1, updatedAt: 1_000, settings: {} });
+});
