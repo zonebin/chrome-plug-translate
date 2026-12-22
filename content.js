@@ -46,6 +46,7 @@
   let legacyPlayEl = null, legacyAutoEl = null, legacyRepeatEl = null, legacySpeedBtnEl = null;
   let learnCtlEl = null, learnSidebarEl = null, learnListEl = null, learnTabCountEl = null;
   let learnAuraEl = null, learnNavTitleEl = null, learnNavChannelEl = null, learnEngineEl = null;
+  let learnNavRightEl = null, learnEngineProviderEl = null, learnEngineLangEl = null, engineMenuEl = null;
   let learnProgFillEl = null, learnProgScrubEl = null, learnTimeEl = null;
   let learnPlayEl = null, learnAutoEl = null, learnRepeatEl = null, learnMuteEl = null;
   let learnSpeedBtnEl = null, learnIdxEl = null;
@@ -64,6 +65,11 @@
   let lastRenderKey = null;
   let wordEls = [];            // 学习模式逐词 token
   let wordTimes = [];          // 学习模式逐词起止时间
+  let lastWordIdx = -1;
+  let lastWordRate = 1;
+  let lastWordPaused = false;
+  let lastWordSyncTime = -1;
+  let lastWordSyncPerf = 0;
 
   function videoEl() {
     return (
@@ -108,7 +114,8 @@
     volumeOn: 'M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z',
     volumeOff: 'M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z',
     modeSwitch: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h10V7H4zm12 0v10h4V7h-4z',
-    learnIcon: 'M12 3L1 9l4 2.18v6L12 21l7-3.82v-6l2-1.09V17h2V9L12 3zm6.82 6L12 12.72 5.18 9 12 5.28 18.82 9zM17 15.99l-5 2.73-5-2.73v-3.72L12 15l5-2.73v3.72z'
+    learnIcon: 'M12 3L1 9l4 2.18v6L12 21l7-3.82v-6l2-1.09V17h2V9L12 3zm6.82 6L12 12.72 5.18 9 12 5.28 18.82 9zM17 15.99l-5 2.73-5-2.73v-3.72L12 15l5-2.73v3.72z',
+    chevronDown: 'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z'
   };
 
   /* ---------------- 诊断状态条 ---------------- */
@@ -132,16 +139,150 @@
 
   /* ---------------- 播放器下方入口按钮 + 模式菜单 ---------------- */
   let translateBtnEl = null, modeMenuEl = null, mountTimer = null;
-  let stageModeBtnEl = null, stageModeLabelEl = null;
+  let stageModeBtnEl = null, stageModeIconEl = null, stageModeLabelEl = null;
+
+  function syncStageModeButton() {
+    if (!stageModeBtnEl) return;
+    const isLearning = mode === 'learning';
+    stageModeBtnEl.classList.toggle('is-learning', isLearning);
+    stageModeBtnEl.classList.toggle('is-legacy', mode === 'legacy');
+    if (stageModeLabelEl) {
+      stageModeLabelEl.textContent = isLearning ? '学习模式' : '经典模式';
+    }
+    if (stageModeIconEl) {
+      const iconPath = isLearning ? ICONS.learnIcon : ICONS.modeSwitch;
+      if (stageModeIconEl.dataset.iconKey !== iconPath) {
+        stageModeIconEl.dataset.iconKey = iconPath;
+        const nextIcon = makeSvg('0 0 24 24', 14, [iconPath]);
+        const prevIcon = stageModeIconEl.querySelector('svg');
+        if (prevIcon) stageModeIconEl.replaceChild(nextIcon, prevIcon);
+        else stageModeIconEl.appendChild(nextIcon);
+      }
+    }
+  }
+
+  function hideModeMenu() {
+    if (modeMenuEl) modeMenuEl.style.display = 'none';
+    if (stageModeBtnEl) {
+      stageModeBtnEl.classList.remove('is-open');
+      stageModeBtnEl.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function hideEngineMenu() {
+    if (engineMenuEl) engineMenuEl.style.display = 'none';
+    if (learnEngineEl) {
+      learnEngineEl.classList.remove('is-open');
+      learnEngineEl.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function refreshEngineMenu() {
+    if (!engineMenuEl) return;
+    const curProvider = (settings && settings.provider) || DEFAULTS.provider;
+    engineMenuEl.querySelectorAll('.dsh-menu-item').forEach((it) => {
+      it.classList.toggle('on', it.dataset.provider === curProvider);
+    });
+  }
+
+  async function applyProvider(providerKey) {
+    hideEngineMenu();
+    if (!VALID_PROVIDERS.includes(providerKey)) return;
+    const curProvider = (settings && settings.provider) || DEFAULTS.provider;
+    if (providerKey === curProvider) return;
+    const preset = PROVIDERS[providerKey];
+    const patch = (providerKey !== 'custom' && preset)
+      ? { provider: providerKey, baseUrl: preset.baseUrl, model: preset.model }
+      : { provider: 'custom' };
+    const saved = await saveSettings(patch);
+    applySettingsUpdate(saved);
+    const cleanLabel = ((preset && preset.label) || providerKey).replace(/（.*）/, '');
+    if (providerKey !== 'google' && !toPublicSettings(saved).hasApiKey) {
+      diag('已切换至 ' + cleanLabel + '，请在插件设置中填写 API Key');
+    } else if (providerKey === 'custom' && !saved.baseUrl) {
+      diag('已切换至 ' + cleanLabel + '，请在插件设置中填写 API Base URL');
+    } else {
+      diag('已切换翻译接口为 ' + cleanLabel);
+    }
+  }
+
+  function ensureEngineMenu() {
+    if (engineMenuEl) return;
+    engineMenuEl = document.createElement('div');
+    engineMenuEl.className = 'dsh-mode-menu dsh-engine-menu';
+    engineMenuEl.setAttribute('role', 'menu');
+    engineMenuEl.style.display = 'none';
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick'].forEach((evName) => {
+      engineMenuEl.addEventListener(evName, (e) => e.stopPropagation());
+    });
+    const descriptions = {
+      google: '免费，无需 API Key',
+      deepseek: 'deepseek-chat',
+      openai: 'gpt-4o-mini',
+      custom: 'OpenAI 兼容接口（需在设置中配置）'
+    };
+    VALID_PROVIDERS.forEach((pKey) => {
+      const preset = PROVIDERS[pKey];
+      const label = ((preset && preset.label) || pKey).replace(/（.*）/, '');
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'dsh-menu-item dsh-engine-item';
+      item.setAttribute('role', 'menuitem');
+      item.dataset.provider = pKey;
+      const dot = document.createElement('span');
+      dot.className = 'dsh-engine-item-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const txt = document.createElement('div');
+      txt.className = 'dsh-menu-item-text';
+      const tEl = document.createElement('div');
+      tEl.className = 'dsh-menu-item-title';
+      tEl.textContent = label;
+      txt.appendChild(tEl);
+      const desc = descriptions[pKey] || '';
+      if (desc) {
+        const dEl = document.createElement('div');
+        dEl.className = 'dsh-menu-item-desc';
+        dEl.textContent = desc;
+        txt.appendChild(dEl);
+      }
+      item.append(dot, txt);
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        applyProvider(pKey).catch((err) => {
+          diag('切换翻译接口失败：' + (err && err.message ? err.message : String(err)));
+        });
+      });
+      engineMenuEl.appendChild(item);
+    });
+    (document.body || document.documentElement).appendChild(engineMenuEl);
+    refreshEngineMenu();
+  }
+
+  function showEngineMenu(anchor) {
+    if (!engineMenuEl) ensureEngineMenu();
+    if (!engineMenuEl || !anchor) return;
+    hideModeMenu();
+    refreshEngineMenu();
+    const r = anchor.getBoundingClientRect();
+    engineMenuEl.style.visibility = 'hidden';
+    engineMenuEl.style.display = 'block';
+    const mw = engineMenuEl.offsetWidth || 248;
+    const mh = engineMenuEl.offsetHeight || 196;
+    engineMenuEl.style.position = 'fixed';
+    engineMenuEl.style.bottom = 'auto';
+    engineMenuEl.style.top = Math.round(Math.min(window.innerHeight - mh - 8, r.bottom + 8)) + 'px';
+    engineMenuEl.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))) + 'px';
+    engineMenuEl.style.visibility = '';
+    anchor.classList.add('is-open');
+    anchor.setAttribute('aria-expanded', 'true');
+  }
 
   function refreshTranslateButton() {
     if (!translateBtnEl) return;
     translateBtnEl.classList.toggle('on', !!enabled);
     if (stageModeBtnEl) {
       stageModeBtnEl.style.display = enabled ? 'inline-flex' : 'none';
-    }
-    if (stageModeLabelEl) {
-      stageModeLabelEl.textContent = mode === 'learning' ? '学习模式' : '经典模式';
+      syncStageModeButton();
     }
     if (!modeMenuEl) return;
     modeMenuEl.querySelectorAll('.dsh-menu-item').forEach((it) => {
@@ -157,7 +298,7 @@
     if (!enabled) repeatOn = false;
     settings = Object.assign({}, settings || {}, { mode: m, enabled });
     saveSettings({ mode: m, enabled });
-    if (modeMenuEl) modeMenuEl.style.display = 'none';
+    hideModeMenu();
     if (speedPanelEl) speedPanelEl.style.display = 'none';
     if (!isVideoPage()) {
       hideVideoChrome();
@@ -225,6 +366,7 @@
   function showModeMenu(anchor) {
     if (!modeMenuEl) ensureModeMenu();
     if (!modeMenuEl || !anchor) return;
+    hideEngineMenu();
     const r = anchor.getBoundingClientRect();
     modeMenuEl.style.visibility = 'hidden';
     modeMenuEl.style.display = 'block';
@@ -235,6 +377,11 @@
     modeMenuEl.style.top = Math.round(Math.min(window.innerHeight - mh - 8, r.bottom + 8)) + 'px';
     modeMenuEl.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))) + 'px';
     modeMenuEl.style.visibility = '';
+    const openedByStage = anchor === stageModeBtnEl;
+    if (stageModeBtnEl) {
+      stageModeBtnEl.classList.toggle('is-open', openedByStage);
+      stageModeBtnEl.setAttribute('aria-expanded', openedByStage ? 'true' : 'false');
+    }
   }
 
   function ensureStageModeButton() {
@@ -244,14 +391,29 @@
     stageModeBtnEl.type = 'button';
     stageModeBtnEl.className = 'dsh-stage-mode-btn';
     stageModeBtnEl.title = '切换翻译模式';
-    stageModeBtnEl.appendChild(makeSvg('0 0 24 24', 15, [ICONS.modeSwitch]));
+    stageModeBtnEl.setAttribute('aria-haspopup', 'menu');
+    stageModeBtnEl.setAttribute('aria-expanded', 'false');
+    stageModeIconEl = document.createElement('span');
+    stageModeIconEl.className = 'dsh-stage-mode-icon';
+    stageModeIconEl.setAttribute('aria-hidden', 'true');
     stageModeLabelEl = document.createElement('span');
+    stageModeLabelEl.className = 'dsh-stage-mode-label';
     stageModeLabelEl.textContent = '经典模式';
-    stageModeBtnEl.appendChild(stageModeLabelEl);
+    const chevronEl = document.createElement('span');
+    chevronEl.className = 'dsh-stage-mode-chevron';
+    chevronEl.setAttribute('aria-hidden', 'true');
+    chevronEl.appendChild(makeSvg('0 0 24 24', 14, [ICONS.chevronDown]));
+    stageModeBtnEl.append(stageModeIconEl, stageModeLabelEl, chevronEl);
     stageModeBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
+      const isOpen = modeMenuEl && modeMenuEl.style.display !== 'none' && stageModeBtnEl.classList.contains('is-open');
+      if (isOpen) {
+        hideModeMenu();
+        return;
+      }
       showModeMenu(stageModeBtnEl);
     });
+    syncStageModeButton();
     return stageModeBtnEl;
   }
 
@@ -290,7 +452,7 @@
     translateBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
       const open = modeMenuEl && modeMenuEl.style.display !== 'none';
-      if (open) { modeMenuEl.style.display = 'none'; return; }
+      if (open) { hideModeMenu(); return; }
       showModeMenu(translateBtnEl);
     });
 
@@ -324,7 +486,7 @@
     if (mountTimer) { clearInterval(mountTimer); mountTimer = null; }
     if (slotResizeObs) { slotResizeObs.disconnect(); slotResizeObs = null; }
     restorePageLayout();
-    [translateBtnEl, modeMenuEl, stageModeBtnEl, stageEl, bottomEl, diagEl, speedPanelEl].forEach((el) => {
+    [translateBtnEl, modeMenuEl, engineMenuEl, stageModeBtnEl, stageEl, bottomEl, diagEl, speedPanelEl].forEach((el) => {
       if (el && el.isConnected) el.remove();
     });
     document.documentElement.classList.remove(
@@ -338,7 +500,9 @@
     document.documentElement.style.removeProperty('--dsh-stage-height');
     translateBtnEl = null;
     modeMenuEl = null;
+    engineMenuEl = null;
     stageModeBtnEl = null;
+    stageModeIconEl = null;
     stageModeLabelEl = null;
     stageEl = null;
     bottomEl = null;
@@ -372,6 +536,9 @@
     learnNavTitleEl = null;
     learnNavChannelEl = null;
     learnEngineEl = null;
+    learnNavRightEl = null;
+    learnEngineProviderEl = null;
+    learnEngineLangEl = null;
     learnProgFillEl = null;
     learnProgScrubEl = null;
     learnTimeEl = null;
@@ -388,6 +555,7 @@
     diagHideTimer = null;
     wordEls = [];
     wordTimes = [];
+    resetWordHighlightState();
     lastSyncedMp = null;
     lastSlotRectKey = '';
     pendingStageSync = false;
@@ -677,8 +845,36 @@
 
     const navRight = document.createElement('div');
     navRight.className = 'dsh-learn-nav-right';
-    learnEngineEl = document.createElement('div');
+    learnNavRightEl = navRight;
+    learnEngineEl = document.createElement('button');
+    learnEngineEl.type = 'button';
     learnEngineEl.className = 'dsh-nav-pill';
+    learnEngineEl.setAttribute('aria-haspopup', 'menu');
+    learnEngineEl.setAttribute('aria-expanded', 'false');
+    const engineDotEl = document.createElement('span');
+    engineDotEl.className = 'dsh-nav-pill-dot';
+    engineDotEl.setAttribute('aria-hidden', 'true');
+    learnEngineProviderEl = document.createElement('span');
+    learnEngineProviderEl.className = 'dsh-nav-pill-provider';
+    const engineSepEl = document.createElement('span');
+    engineSepEl.className = 'dsh-nav-pill-sep';
+    engineSepEl.setAttribute('aria-hidden', 'true');
+    learnEngineLangEl = document.createElement('span');
+    learnEngineLangEl.className = 'dsh-nav-pill-lang';
+    const engineChevronEl = document.createElement('span');
+    engineChevronEl.className = 'dsh-nav-pill-chevron';
+    engineChevronEl.setAttribute('aria-hidden', 'true');
+    engineChevronEl.appendChild(makeSvg('0 0 24 24', 14, [ICONS.chevronDown]));
+    learnEngineEl.append(engineDotEl, learnEngineProviderEl, engineSepEl, learnEngineLangEl, engineChevronEl);
+    learnEngineEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isOpen = engineMenuEl && engineMenuEl.style.display !== 'none' && learnEngineEl.classList.contains('is-open');
+      if (isOpen) {
+        hideEngineMenu();
+        return;
+      }
+      showEngineMenu(learnEngineEl);
+    });
     const navFs = makeCtlBtn('dsh-nav-icon-btn', '0 0 24 24', 18, ICONS.fullscreen, '全屏', toggleStageFullscreen);
     const navSide = makeCtlBtn('dsh-nav-icon-btn', '0 0 24 24', 18, ICONS.sidebar, '收起/展开字幕栏', () => {
       if (learnSidebarEl) {
@@ -905,8 +1101,17 @@
     if (learnEngineEl) {
       const s = settings || DEFAULTS;
       const pLabel = (PROVIDERS[s.provider] && PROVIDERS[s.provider].label) || s.provider || '翻译';
-      learnEngineEl.textContent = pLabel.replace(/（.*）/, '') + ' · ' + (s.targetLang || '简体中文');
+      const cleanProvider = pLabel.replace(/（.*）/, '');
+      const targetLang = s.targetLang || '简体中文';
+      if (learnEngineProviderEl && learnEngineLangEl) {
+        learnEngineProviderEl.textContent = cleanProvider;
+        learnEngineLangEl.textContent = targetLang;
+      } else {
+        learnEngineEl.textContent = cleanProvider + ' · ' + targetLang;
+      }
+      learnEngineEl.title = '切换翻译接口（当前：' + cleanProvider + ' → ' + targetLang + '）';
     }
+    refreshEngineMenu();
     if (learnTabCountEl) learnTabCountEl.textContent = String(sentences.length);
   }
 
@@ -1001,30 +1206,109 @@
     refreshControllers();
   }
 
+  function resetWordHighlightState() {
+    lastWordIdx = -1;
+    lastWordRate = 1;
+    lastWordPaused = false;
+    lastWordSyncTime = -1;
+    lastWordSyncPerf = 0;
+  }
+
+  function splitCaptionTokens(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return { tokens: [], joiner: '' };
+    const hasCjk = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(raw);
+    const wsParts = raw.split(/\s+/).filter(Boolean);
+    if (!hasCjk || wsParts.length >= 4) {
+      return { tokens: wsParts, joiner: ' ' };
+    }
+    const tokens = [];
+    const re = /[A-Za-z0-9]+(?:['’.-][A-Za-z0-9]+)*|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[.,!?;:，。！？；：、…"'“”‘’()（）[\]【】—–-]/g;
+    let match;
+    while ((match = re.exec(raw)) !== null) {
+      const part = match[0];
+      if (tokens.length && /^[.,!?;:，。！？；：、…”’）\]】]$/.test(part)) {
+        tokens[tokens.length - 1] += part;
+      } else {
+        tokens.push(part);
+      }
+    }
+    if (!tokens.length) return { tokens: [raw], joiner: '' };
+    const rebuilt = tokens.join('');
+    if (rebuilt.replace(/\s+/g, '') !== raw.replace(/\s+/g, '')) {
+      return { tokens: wsParts, joiner: ' ' };
+    }
+    return { tokens, joiner: '' };
+  }
+
+  function normalizeWordTimings(rawWords, tokens, sentenceStart, sentenceEnd) {
+    const safeStart = Number.isFinite(sentenceStart) ? sentenceStart : 0;
+    const safeEnd = Number.isFinite(sentenceEnd) && sentenceEnd > safeStart ? sentenceEnd : safeStart + Math.max(0.2, tokens.length * 0.25);
+    const useRaw = Array.isArray(rawWords) && rawWords.length === tokens.length &&
+      rawWords.every((w) => w && Number.isFinite(w.start) && Number.isFinite(w.end));
+    if (useRaw) {
+      const out = rawWords.map((w, idx) => {
+        const prevStart = idx > 0 ? Math.max(safeStart, rawWords[idx - 1].start) : safeStart;
+        const start = Math.max(prevStart, Math.min(safeEnd, w.start));
+        const nextStart = idx + 1 < rawWords.length ? rawWords[idx + 1].start : safeEnd;
+        const rawEnd = w.end > start ? w.end : nextStart;
+        const clampedEnd = Math.min(safeEnd, nextStart > start ? Math.min(rawEnd, nextStart) : rawEnd);
+        return {
+          start,
+          end: clampedEnd > start ? clampedEnd : Math.min(safeEnd, start + 0.04)
+        };
+      });
+      for (let i = 0; i < out.length; i++) {
+        if (i + 1 < out.length && out[i].end > out[i + 1].start && out[i + 1].start > out[i].start) {
+          out[i].end = out[i + 1].start;
+        }
+        if (out[i].end <= out[i].start) {
+          out[i].end = out[i].start + 0.04;
+        }
+      }
+      return out;
+    }
+    const totalDur = Math.max(0.08, safeEnd - safeStart);
+    const weights = tokens.map((tok) => {
+      const stripped = tok.replace(/[.,!?;:，。！？；：、…"'“”‘’()（）[\]【】—–-]/g, '');
+      return Math.max(0.8, stripped.length || 0.4);
+    });
+    const weightSum = weights.reduce((sum, val) => sum + val, 0) || tokens.length || 1;
+    let cursor = safeStart;
+    return tokens.map((_, idx) => {
+      const span = totalDur * weights[idx] / weightSum;
+      const start = cursor;
+      const end = idx === tokens.length - 1 ? Math.max(start + 0.04, safeEnd) : start + Math.max(0.04, span);
+      cursor = end;
+      return { start, end };
+    });
+  }
+
   function buildWords(s) {
     wordEls = [];
     wordTimes = [];
+    resetWordHighlightState();
     while (bottomOrigEl.firstChild) bottomOrigEl.removeChild(bottomOrigEl.firstChild);
-    const tokens = s.text.split(/\s+/).filter(Boolean);
+    const { tokens, joiner } = splitCaptionTokens(s.text);
     if (!tokens.length) {
       bottomOrigEl.textContent = s.text;
       return;
     }
+    const timings = normalizeWordTimings(s.words, tokens, s.start, s.end);
+    const punctRe = /^[.,!?;:，。！？；：、…"'“”‘’()（）[\]【】—–-]+$/;
     for (let i = 0; i < tokens.length; i++) {
       const span = document.createElement('span');
       span.className = 'dsh-word';
+      if (punctRe.test(tokens[i])) span.classList.add('is-punct');
+      span.dataset.follow = tokens[i];
       const token = document.createElement('span');
       token.className = 'dsh-token';
       token.textContent = tokens[i];
       span.appendChild(token);
       bottomOrigEl.appendChild(span);
       wordEls.push(span);
-      const w = s.words && s.words[i];
-      wordTimes.push({
-        start: Number.isFinite(w && w.start) ? w.start : s.start + (s.end - s.start) * i / tokens.length,
-        end: Number.isFinite(w && w.end) ? w.end : s.start + (s.end - s.start) * (i + 1) / tokens.length
-      });
-      if (i < tokens.length - 1) bottomOrigEl.appendChild(document.createTextNode(' '));
+      wordTimes.push(timings[i]);
+      if (joiner && i < tokens.length - 1) bottomOrigEl.appendChild(document.createTextNode(joiner));
     }
   }
 
@@ -1032,8 +1316,7 @@
     if (!bottomEl || !sentences[idx]) return;
     const s = sentences[idx];
     if (bottomOrigEl) {
-      if (mode === 'learning') buildWords(s);
-      else bottomOrigEl.textContent = s.text;
+      buildWords(s);
     }
     if (bottomTransEl) {
       if (transCache.has(s.key)) { bottomTransEl.textContent = transCache.get(s.key); bottomTransEl.classList.remove('pending'); }
@@ -1123,8 +1406,15 @@
     // 点击按钮/菜单以外区域时收起模式菜单
     document.addEventListener('click', (e) => {
       if (modeMenuEl && modeMenuEl.style.display !== 'none' &&
-          translateBtnEl && !translateBtnEl.contains(e.target) && !modeMenuEl.contains(e.target)) {
-        modeMenuEl.style.display = 'none';
+          (!translateBtnEl || !translateBtnEl.contains(e.target)) &&
+          (!stageModeBtnEl || !stageModeBtnEl.contains(e.target)) &&
+          !modeMenuEl.contains(e.target)) {
+        hideModeMenu();
+      }
+      if (engineMenuEl && engineMenuEl.style.display !== 'none' &&
+          (!learnEngineEl || !learnEngineEl.contains(e.target)) &&
+          !engineMenuEl.contains(e.target)) {
+        hideEngineMenu();
       }
       if (speedPanelEl && speedPanelEl.style.display !== 'none' &&
           !speedPanelEl.contains(e.target) &&
@@ -1135,7 +1425,10 @@
     });
     window.addEventListener('scroll', () => {
       if (modeMenuEl && modeMenuEl.style.display !== 'none') {
-        modeMenuEl.style.display = 'none';
+        hideModeMenu();
+      }
+      if (engineMenuEl && engineMenuEl.style.display !== 'none') {
+        hideEngineMenu();
       }
     }, { passive: true });
     // 键盘快捷键（经典模式 & 学习模式通用）
@@ -1213,6 +1506,7 @@
     } else {
       stop();
     }
+    refreshStageMeta();
     refreshTranslateButton();
   }
 
@@ -1301,8 +1595,10 @@
         }
         translateBtnEl.classList.remove('in-stage');
       }
-      if (stageModeBtnEl && stageModeBtnEl.parentElement === stageEl) {
-        stageEl.removeChild(stageModeBtnEl);
+      hideModeMenu();
+      hideEngineMenu();
+      if (stageModeBtnEl && stageModeBtnEl.parentElement) {
+        stageModeBtnEl.parentElement.removeChild(stageModeBtnEl);
       }
       stageEl.className = '';
       stageEl.style.display = 'none';
@@ -1317,8 +1613,20 @@
         stageEl.appendChild(translateBtnEl);
       }
     }
-    if (stageModeBtnEl && stageModeBtnEl.parentElement !== stageEl) {
-      stageEl.appendChild(stageModeBtnEl);
+    if (stageModeBtnEl) {
+      if (targetMode === 'learning' && learnNavRightEl) {
+        const navFsEl = learnNavRightEl.querySelector('.dsh-nav-icon-btn');
+        if (navFsEl) {
+          if (stageModeBtnEl.parentElement !== learnNavRightEl || stageModeBtnEl.nextElementSibling !== navFsEl) {
+            learnNavRightEl.insertBefore(stageModeBtnEl, navFsEl);
+          }
+        } else if (stageModeBtnEl.parentElement !== learnNavRightEl) {
+          learnNavRightEl.appendChild(stageModeBtnEl);
+        }
+      } else if (stageModeBtnEl.parentElement !== stageEl) {
+        stageEl.appendChild(stageModeBtnEl);
+      }
+      syncStageModeButton();
     }
     stageEl.style.display = 'flex';
     stageEl.className = targetMode;
@@ -1600,16 +1908,34 @@
       bottomTransEl.classList.remove('pending');
     }
 
-    // 学习模式：逐词高亮 + 控制条状态同步
-    if (mode === 'learning') {
-      updateWordHighlight(s, t);
-    }
+    // 底部字幕逐词顺滑高亮（经典模式与学习模式均生效）
+    updateWordHighlight(s, t);
   }
 
   function updateWordHighlight(s, t) {
     if (!wordEls.length) return;
+    const v = videoEl();
+    const rate = (v && Number.isFinite(v.playbackRate) && v.playbackRate > 0) ? v.playbackRate : 1;
+    const paused = !!(v && v.paused);
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     let active = wordTimes.findIndex((w) => t < w.end);
     if (active < 0) active = wordTimes.length - 1;
+    const activeEl = wordEls[active];
+    const activeWord = wordTimes[active];
+    const inActive = !!(activeWord && t >= activeWord.start && t < activeWord.end);
+    const wasActive = !!(activeEl && activeEl.classList.contains('active-current'));
+    const elapsedReal = lastWordSyncPerf > 0 ? Math.max(0, (now - lastWordSyncPerf) / 1000) : 0;
+    const expectedT = lastWordPaused ? lastWordSyncTime : (lastWordSyncTime + elapsedReal * lastWordRate);
+    const drift = lastWordSyncTime >= 0 ? Math.abs(t - expectedT) : Infinity;
+    const rateChanged = Math.abs(rate - lastWordRate) > 0.01;
+    const stateChanged = paused !== lastWordPaused;
+    const needResync = active !== lastWordIdx ||
+      inActive !== wasActive ||
+      rateChanged ||
+      (paused && drift > 0.03) ||
+      (!paused && drift > 0.14);
+    if (!needResync && !stateChanged) return;
+    const sameWordRestart = inActive && wasActive && (rateChanged || (paused ? drift > 0.03 : drift > 0.14));
     for (let i = 0; i < wordEls.length; i++) {
       const el = wordEls[i];
       const w = wordTimes[i];
@@ -1618,17 +1944,27 @@
       el.classList.toggle('active', isCurrent || (i === active && t >= w.start));
       el.classList.toggle('active-current', isCurrent);
       if (isCurrent) {
-        const duration = Math.max(0.04, w.end - w.start);
+        const duration = Math.max(0.05, w.end - w.start);
         const progress = Math.max(0, Math.min(1, (t - w.start) / duration));
-        el.style.setProperty('--word-time', duration.toFixed(3) + 's');
-        el.style.setProperty('--word-progress', progress.toFixed(4));
-        el.style.animationDelay = (-duration * progress).toFixed(3) + 's';
+        const durMs = Math.max(40, Math.round((duration / rate) * 1000));
+        const delayMs = -Math.round(((duration * progress) / rate) * 1000);
+        el.style.setProperty('--dsh-word-dur', durMs + 'ms');
+        el.style.setProperty('--dsh-word-delay', delayMs + 'ms');
+        if (sameWordRestart) {
+          el.classList.remove('active-current');
+          void el.offsetWidth;
+          el.classList.add('active-current');
+        }
       } else {
-        el.style.removeProperty('--word-time');
-        el.style.removeProperty('--word-progress');
-        el.style.removeProperty('animation-delay');
+        el.style.removeProperty('--dsh-word-dur');
+        el.style.removeProperty('--dsh-word-delay');
       }
     }
+    lastWordIdx = active;
+    lastWordRate = rate;
+    lastWordPaused = paused;
+    lastWordSyncTime = t;
+    lastWordSyncPerf = now;
   }
 
   function clearHighlight() {
@@ -1648,6 +1984,13 @@
       bottomTransEl.textContent = '';
       bottomTransEl.classList.remove('pending');
     }
+    wordEls = [];
+    wordTimes = [];
+    lastWordIdx = -1;
+    lastWordRate = 1;
+    lastWordPaused = false;
+    lastWordSyncTime = -1;
+    lastWordSyncPerf = 0;
     lastRenderKey = null;
   }
 
@@ -3090,15 +3433,48 @@
       .map((e) => {
         const cueStart = (e.tStartMs || 0) / 1000;
         const cueEnd = ((e.tStartMs || 0) + (e.dDurationMs || 0)) / 1000;
-        const words = [];
+        const rawSegs = [];
         for (const sg of (e.segs || [])) {
           const text = String(sg.utf8 || '').replace(/\s+/g, ' ').trim();
           if (!text) continue;
           const start = cueStart + (sg.tOffsetMs || 0) / 1000;
-          const end = start + (sg.dDurationMs || 0) / 1000;
-          const prev = words[words.length - 1];
+          const segDur = (sg.dDurationMs || 0) / 1000;
+          const prev = rawSegs[rawSegs.length - 1];
           if (prev && prev.text === text && Math.abs(prev.start - start) < 0.001) continue;
-          words.push({ text, start, end: end > start ? end : cueEnd });
+          rawSegs.push({
+            text,
+            start,
+            explicitEnd: segDur > 0 ? start + segDur : 0
+          });
+        }
+        const words = [];
+        for (let i = 0; i < rawSegs.length; i++) {
+          const seg = rawSegs[i];
+          const nextStart = i + 1 < rawSegs.length ? rawSegs[i + 1].start : cueEnd;
+          const segEndRaw = seg.explicitEnd > seg.start ? seg.explicitEnd : nextStart;
+          const segEnd = nextStart > seg.start
+            ? Math.min(segEndRaw, nextStart)
+            : (segEndRaw > seg.start ? segEndRaw : cueEnd);
+          const parts = seg.text.split(/\s+/).filter(Boolean);
+          if (parts.length <= 1) {
+            words.push({
+              text: seg.text,
+              start: seg.start,
+              end: segEnd > seg.start ? segEnd : Math.max(cueEnd, seg.start + 0.04)
+            });
+          } else {
+            const span = Math.max(0.04 * parts.length, segEnd - seg.start);
+            const weights = parts.map((part) => Math.max(1, part.length));
+            const totalWeight = weights.reduce((sum, val) => sum + val, 0) || parts.length;
+            let cursor = seg.start;
+            for (let j = 0; j < parts.length; j++) {
+              const wEnd = j === parts.length - 1
+                ? Math.max(cursor + 0.04, seg.start + span)
+                : cursor + span * weights[j] / totalWeight;
+              words.push({ text: parts[j], start: cursor, end: wEnd });
+              cursor = wEnd;
+            }
+          }
         }
         return {
           start: cueStart,
