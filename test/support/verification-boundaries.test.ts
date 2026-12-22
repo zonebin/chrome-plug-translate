@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   SafeTranslationErrorSchema,
+  SettingsPatchSchema,
   TranslationExecutionPolicySchema,
   decodePageObservation,
   jsonByteLength,
+  parseRuntimeMessage,
   parseRuntimeMessageAt,
   string,
   validate,
@@ -122,6 +124,87 @@ describe("verification boundary invariants", () => {
     const schema = string({ pattern: /^a+$/gu });
     expect(validate(schema, "aaa").ok).toBe(true);
     expect(validate(schema, "aaa").ok).toBe(true);
+
+    const sticky = /a+/y;
+    sticky.lastIndex = 2;
+    const stickySchema = string({ pattern: sticky });
+    expect(validate(stickySchema, "aaa").ok).toBe(true);
+    expect(validate(stickySchema, "aaa").ok).toBe(true);
+    expect(validate(stickySchema, "baaa").ok).toBe(false);
+    expect(sticky.lastIndex).toBe(2);
+  });
+
+  it("requires at least one defined field for patch objects and runtime settings.commit", () => {
+    expect(validate(SettingsPatchSchema, {}).ok).toBe(false);
+    expect(validate(SettingsPatchSchema, { enabled: undefined }).ok).toBe(false);
+    expect(
+      validate(SettingsPatchSchema, {
+        enabled: undefined,
+        preferredProviderId: undefined,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validate(SettingsPatchSchema, {
+        subtitles: { enabled: undefined },
+      }).ok,
+    ).toBe(false);
+
+    const invalidType = validate(SettingsPatchSchema, { enabled: "not-boolean" });
+    expect(invalidType.ok).toBe(false);
+    if (!invalidType.ok) {
+      expect(invalidType.issues.map((issue) => issue.code)).toEqual(["expected_type"]);
+    }
+
+    const partial = validate(SettingsPatchSchema, {
+      enabled: false,
+      preferredProviderId: undefined,
+    });
+    expect(partial.ok).toBe(true);
+    if (partial.ok) {
+      expect(partial.value).toEqual({ enabled: false });
+    }
+
+    const emptyCommit = {
+      ...settingsCommitMessage(),
+      payload: {
+        expectedRevision: 3,
+        patch: { enabled: undefined },
+      },
+    };
+    const emptyCommitResult = parseRuntimeMessage(emptyCommit);
+    expect(emptyCommitResult.ok).toBe(false);
+    if (!emptyCommitResult.ok) {
+      expect(
+        emptyCommitResult.issues.some((issue) => issue.code === "too_small"),
+      ).toBe(true);
+    }
+
+    const emptyNestedCommit = {
+      ...settingsCommitMessage(),
+      payload: {
+        expectedRevision: 3,
+        patch: { subtitles: { enabled: undefined } },
+      },
+    };
+    expect(parseRuntimeMessage(emptyNestedCommit).ok).toBe(false);
+
+    const validCommit = {
+      ...settingsCommitMessage(),
+      payload: {
+        expectedRevision: 3,
+        patch: { enabled: false, preferredProviderId: undefined },
+      },
+    };
+    const validCommitResult = parseRuntimeMessageAt(validCommit, {
+      senderRole: "trusted-extension-page",
+      now: 1_000,
+      maxAgeMs: 1_000,
+      maxFutureSkewMs: 100,
+    });
+    expect(validCommitResult.ok).toBe(true);
+    if (validCommitResult.ok && validCommitResult.value.type === "settings.commit") {
+      expect(validCommitResult.value.payload.patch).toEqual({ enabled: false });
+    }
   });
 });
 
@@ -140,6 +223,93 @@ describe("error and policy consistency", () => {
     expect(result.ok).toBe(false);
   });
 
+  it("enforces category-specific safe error invariants", () => {
+    expect(
+      validate(SafeTranslationErrorSchema, {
+        category: "cancelled",
+        code: "request-cancelled",
+        messageKey: "errors.cancelled",
+        attempt: 1,
+        maxAttempts: 3,
+        httpStatus: null,
+        retryAfterMs: null,
+        providerCode: null,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validate(SafeTranslationErrorSchema, {
+        category: "cancelled",
+        code: "request-cancelled",
+        messageKey: "errors.cancelled",
+        attempt: 1,
+        maxAttempts: 3,
+        httpStatus: 429,
+        retryAfterMs: null,
+        providerCode: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validate(SafeTranslationErrorSchema, {
+        category: "cancelled",
+        code: "request-cancelled",
+        messageKey: "errors.cancelled",
+        attempt: 1,
+        maxAttempts: 3,
+        httpStatus: null,
+        retryAfterMs: 500,
+        providerCode: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validate(SafeTranslationErrorSchema, {
+        category: "rate-limited",
+        code: "provider-rate-limit",
+        messageKey: "errors.rateLimited",
+        attempt: 1,
+        maxAttempts: 2,
+        httpStatus: 503,
+        retryAfterMs: 1_000,
+        providerCode: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validate(SafeTranslationErrorSchema, {
+        category: "authentication",
+        code: "provider-auth",
+        messageKey: "errors.authentication",
+        attempt: 1,
+        maxAttempts: 1,
+        httpStatus: 500,
+        retryAfterMs: null,
+        providerCode: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validate(SafeTranslationErrorSchema, {
+        category: "configuration",
+        code: "provider-config",
+        messageKey: "errors.configuration",
+        attempt: 1,
+        maxAttempts: 1,
+        httpStatus: null,
+        retryAfterMs: 1_000,
+        providerCode: null,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validate(SafeTranslationErrorSchema, {
+        category: "retryable",
+        code: "provider-unavailable",
+        messageKey: "errors.retryable",
+        attempt: 2,
+        maxAttempts: 3,
+        httpStatus: 503,
+        retryAfterMs: 1_500,
+        providerCode: null,
+      }).ok,
+    ).toBe(true);
+  });
+
   it("rejects fallback policies that could turn cancellation into new work", () => {
     const result = validate(TranslationExecutionPolicySchema, {
       ...validPolicy(),
@@ -150,6 +320,28 @@ describe("error and policy consistency", () => {
       },
     });
     expect(result.ok).toBe(false);
+
+    expect(
+      validate(TranslationExecutionPolicySchema, {
+        ...validPolicy(),
+        fallback: {
+          mode: "explicit",
+          fallbackProviderId: "fixture-fallback",
+          triggerCategories: ["retryable", "cancelled"],
+        },
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validate(TranslationExecutionPolicySchema, {
+        ...validPolicy(),
+        fallback: {
+          mode: "explicit",
+          fallbackProviderId: "fixture-fallback",
+          triggerCategories: ["retryable", "rate-limited"],
+        },
+      }).ok,
+    ).toBe(true);
   });
 });
 
@@ -206,6 +398,36 @@ describe("fake request cancellation", () => {
     const liveSource = new ManualCancellationSource();
     const response = await transport.send(send(liveSource.signal));
     expect(response.bodyText).toBe("available-for-live-request");
+  });
+  it("rejects already-cancelled requests even with an empty queue and ignores late rejections", async () => {
+    const transport = new FakeRequestTransport();
+    const cancelledSource = new ManualCancellationSource();
+    cancelledSource.cancel("user");
+
+    await expect(
+      transport.send(send(cancelledSource.signal)),
+    ).rejects.toMatchObject({
+      name: "RequestCancelledError",
+      reason: "user",
+    });
+    expect(transport.requests).toHaveLength(0);
+
+    const inflightSource = new ManualCancellationSource();
+    const deferred = transport.enqueueDeferred();
+    const pending = transport.send(send(inflightSource.signal));
+    expect(inflightSource.listenerCount).toBe(1);
+
+    inflightSource.cancel("shutdown");
+    await expect(pending).rejects.toMatchObject({
+      name: "RequestCancelledError",
+      reason: "shutdown",
+    });
+    expect(inflightSource.listenerCount).toBe(0);
+
+    deferred.reject(new Error("late failure"));
+    await Promise.resolve();
+    expect(inflightSource.listenerCount).toBe(0);
+    expect(transport.requests).toHaveLength(1);
   });
 });
 

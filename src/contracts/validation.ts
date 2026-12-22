@@ -156,51 +156,60 @@ export const parseJson = <T>(
   return schema.parse(value, "$", 0, context);
 };
 
-export const string = (options: StringSchemaOptions = {}): Schema<string> => ({
-  parse(value, path, _depth, context) {
-    if (typeof value !== "string") {
-      return failure(issueAt(path, "expected_type", "Expected a string."));
-    }
+export const string = (options: StringSchemaOptions = {}): Schema<string> => {
+  const pattern = options.pattern
+    ? new RegExp(options.pattern.source, options.pattern.flags)
+    : undefined;
 
-    if (value.length > context.limits.maxStringLength) {
-      return failure(
-        issueAt(
-          path,
-          "too_large",
-          `String exceeds maximum length of ${context.limits.maxStringLength} characters.`,
-        ),
-      );
-    }
+  return {
+    parse(value, path, _depth, context) {
+      if (typeof value !== "string") {
+        return failure(issueAt(path, "expected_type", "Expected a string."));
+      }
 
-    if (options.minLength !== undefined && value.length < options.minLength) {
-      return failure(
-        issueAt(
-          path,
-          "too_small",
-          `String must contain at least ${options.minLength} characters.`,
-        ),
-      );
-    }
+      if (value.length > context.limits.maxStringLength) {
+        return failure(
+          issueAt(
+            path,
+            "too_large",
+            `String exceeds maximum length of ${context.limits.maxStringLength} characters.`,
+          ),
+        );
+      }
 
-    if (options.maxLength !== undefined && value.length > options.maxLength) {
-      return failure(
-        issueAt(
-          path,
-          "too_large",
-          `String must contain at most ${options.maxLength} characters.`,
-        ),
-      );
-    }
+      if (options.minLength !== undefined && value.length < options.minLength) {
+        return failure(
+          issueAt(
+            path,
+            "too_small",
+            `String must contain at least ${options.minLength} characters.`,
+          ),
+        );
+      }
 
-    if (options.pattern && !options.pattern.test(value)) {
-      return failure(
-        issueAt(path, "invalid_format", "String does not match the required format."),
-      );
-    }
+      if (options.maxLength !== undefined && value.length > options.maxLength) {
+        return failure(
+          issueAt(
+            path,
+            "too_large",
+            `String must contain at most ${options.maxLength} characters.`,
+          ),
+        );
+      }
 
-    return success(value);
-  },
-});
+      if (pattern) {
+        pattern.lastIndex = 0;
+        if (!pattern.test(value)) {
+          return failure(
+            issueAt(path, "invalid_format", "String does not match the required format."),
+          );
+        }
+      }
+
+      return success(value);
+    },
+  };
+};
 
 export const boolean = (): Schema<boolean> => ({
   parse(value, path) {
@@ -391,7 +400,8 @@ export const object = <
 
       const issues: ValidationIssue[] = [];
       const output: Record<string, unknown> = {};
-      let presentCount = 0;
+      let definedCount = 0;
+      let invalidAllowedFieldCount = 0;
 
       for (const key of keys) {
         if (!allowedKeys.has(key)) {
@@ -412,19 +422,24 @@ export const object = <
           continue;
         }
 
-        presentCount += 1;
         const fieldValue = (value as Record<string, unknown>)[key];
         const result = fieldSchema.parse(fieldValue, fieldPath, depth + 1, context);
         if (result.ok) {
           if (result.value !== undefined) {
             output[key] = result.value;
+            definedCount += 1;
           }
         } else {
+          invalidAllowedFieldCount += 1;
           issues.push(...result.issues);
         }
       }
 
-      if (options.requireAtLeastOne && presentCount === 0) {
+      if (
+        options.requireAtLeastOne &&
+        definedCount === 0 &&
+        invalidAllowedFieldCount === 0
+      ) {
         issues.push(
           issueAt(path, "too_small", "Object must contain at least one allowed field."),
         );

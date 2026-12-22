@@ -1,7 +1,16 @@
 import { array, enumValue, literal, number, object, refine, union } from "./validation.js";
 import type { Infer } from "./validation.js";
-import { ErrorCategorySchema } from "./errors.js";
 import { IdentifierSchema, PositiveIntegerSchema } from "./primitives.js";
+
+export const FallbackTriggerCategorySchema = enumValue([
+  "retryable",
+  "rate-limited",
+  "non-retryable",
+  "configuration",
+  "authentication",
+  "invalid-response",
+  "unknown",
+] as const);
 
 export const RetryPolicySchema = refine(
   union([
@@ -27,7 +36,7 @@ export const FallbackPolicySchema = union([
   object({
     mode: literal("explicit"),
     fallbackProviderId: IdentifierSchema,
-    triggerCategories: array(ErrorCategorySchema, { minLength: 1 }),
+    triggerCategories: array(FallbackTriggerCategorySchema, { minLength: 1 }),
   }),
 ] as const);
 
@@ -61,6 +70,9 @@ export const TranslationExecutionPolicySchema = object({
   recovery: RecoveryPolicySchema,
 });
 
+export type FallbackTriggerCategory = Infer<
+  typeof FallbackTriggerCategorySchema
+>;
 export type RetryPolicy = Infer<typeof RetryPolicySchema>;
 export type FallbackPolicy = Infer<typeof FallbackPolicySchema>;
 export type RecoveryPolicy = Infer<typeof RecoveryPolicySchema>;

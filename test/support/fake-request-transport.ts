@@ -68,15 +68,16 @@ export class FakeRequestTransport implements RequestTransport {
   }
 
   send(request: RequestSpec): Promise<ResponseEnvelope> {
-    this.#requests.push(request);
-    const outcome = this.#queue.shift();
-    if (!outcome) {
-      return Promise.reject(new FakeRequestError("NO_QUEUED_OUTCOME"));
-    }
     if (request.signal.isCancelled) {
       return Promise.reject(
         new RequestCancelledError(request.signal.reason ?? "cancelled"),
       );
+    }
+
+    this.#requests.push(request);
+    const outcome = this.#queue.shift();
+    if (!outcome) {
+      return Promise.reject(new FakeRequestError("NO_QUEUED_OUTCOME"));
     }
 
     return new Promise<ResponseEnvelope>((resolve, reject) => {
@@ -94,6 +95,10 @@ export class FakeRequestTransport implements RequestTransport {
       unsubscribe = request.signal.subscribe((reason) => {
         settle(() => reject(new RequestCancelledError(reason)));
       });
+
+      if (settled) {
+        return;
+      }
 
       if (outcome.kind === "response") {
         settle(() => resolve(outcome.response));
