@@ -19,6 +19,7 @@
   let sentences = [];   // {start, end, text, key, words: [{text,start,end}]}
   let transCache = new Map();
   let translating = new Set();
+  const MAX_TIMEDTEXT_CHARS = 32 * 1024 * 1024;
 
   let rafId = null;
   let lastActiveKey = null;
@@ -1499,6 +1500,7 @@
       container.appendChild(item);
       itemEls.push(item);
     }
+    lastActiveKey = null;
     if (enabled && !document.hidden) {
       requestAnimationFrame(() => {
         refreshVisibleTranslations();
@@ -1537,6 +1539,8 @@
 
     const idx = findActive(t);
     if (idx < 0) {
+      clearBottomCaption();
+      if (lastActiveKey !== null) clearHighlight();
       lastPlayIdx = -1;
       lastPlayTime = t;
       return;
@@ -1575,7 +1579,10 @@
       lastPlayTime = t;
     }
 
-    if (t > s.end + 0.7) { return; }
+    if (t > s.end + 0.7) {
+      clearBottomCaption();
+      return;
+    }
 
     // 右侧面板高亮当前句 + 滚动跟随（经典模式 & 学习模式均同步）
     if (s.key !== lastActiveKey) {
@@ -1626,7 +1633,21 @@
   function clearHighlight() {
     lastActiveKey = null;
     if (!itemEls) return;
-    for (const el of itemEls) el.classList.remove('active');
+    for (const el of itemEls) {
+      el.classList.remove('active');
+      el.classList.remove('played');
+    }
+  }
+
+  function clearBottomCaption() {
+    if (!bottomEl) return;
+    if (lastRenderKey === null && bottomOrigEl && !bottomOrigEl.textContent && bottomTransEl && !bottomTransEl.textContent) return;
+    if (bottomOrigEl) bottomOrigEl.textContent = '';
+    if (bottomTransEl) {
+      bottomTransEl.textContent = '';
+      bottomTransEl.classList.remove('pending');
+    }
+    lastRenderKey = null;
   }
 
   function highlightActive(idx) {
@@ -1642,8 +1663,28 @@
     const scrollBox = (mode === 'learning') ? learnListEl : listEl;
     if (scrollBox) {
       const target = itemEls[idx];
-      const targetTop = target.offsetTop - scrollBox.offsetTop - scrollBox.clientHeight / 3;
-      scrollBox.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      const targetRect = target.getBoundingClientRect ? target.getBoundingClientRect() : null;
+      const boxRect = scrollBox.getBoundingClientRect ? scrollBox.getBoundingClientRect() : null;
+      if (targetRect && boxRect && boxRect.height > 0) {
+        const clientHeight = Number.isFinite(scrollBox.clientHeight) && scrollBox.clientHeight > 0
+          ? scrollBox.clientHeight
+          : boxRect.height;
+        const currentTop = Number.isFinite(scrollBox.scrollTop) ? scrollBox.scrollTop : 0;
+        const delta = targetRect.top - boxRect.top;
+        const desired = currentTop + delta - clientHeight / 3;
+        const rawScrollHeight = Number(scrollBox.scrollHeight);
+        const maxTop = Number.isFinite(rawScrollHeight) && rawScrollHeight > 0
+          ? Math.max(0, rawScrollHeight - clientHeight)
+          : Number.POSITIVE_INFINITY;
+        const nextTop = Math.max(0, Math.min(maxTop, desired));
+        const distance = Math.abs(nextTop - currentTop);
+        const behavior = distance > Math.max(400, clientHeight) ? 'instant' : 'smooth';
+        if (typeof scrollBox.scrollTo === 'function') {
+          scrollBox.scrollTo({ top: nextTop, behavior });
+        } else {
+          scrollBox.scrollTop = nextTop;
+        }
+      }
     }
   }
 
@@ -1978,69 +2019,126 @@
       // 等拦截缓存（最多 8s）
       let intercepted = [];
       if (nudged.ok) {
-        intercepted = await waitIntercepted(8000);
+        intercepted = await waitIntercepted(12000);
         if (isStale()) return;
         diag('拦截到字幕请求 ' + intercepted.length + ' 条', true);
       }
 
-      // --- Stage B: 拦截缓存中找目标轨道（严格按源语言/英文优先，排除目标语言）---
+      // --- Stage B: 拦截缓存中找目标轨道（严格按源语言/英文优先，排除目标语言与聊天轨）---
       let got = [];
       let fallbackIntercepted = [];
       let fallbackInterceptedLang = '';
+      let sawChatCandidate = false;
+      const acceptCandidate = (candidate, candidateIsChat) => {
+        if (!candidate || !candidate.length) return false;
+        if (candidateIsChat) {
+          sawChatCandidate = true;
+          return false;
+        }
+        if (!got.length) {
+          got = candidate;
+          return true;
+        }
+        if (candidateIsBetter(candidate, got)) {
+          got = candidate;
+          return true;
+        }
+        return false;
+      };
+      const consider = (list) => {
+        if (!list || !list.length) return false;
+        const clean = normalizeCues(list);
+        return acceptCandidate(clean, looksLikeChatCues(clean));
+      };
+      const needsMoreCoverage = () => !got.length || isCueCoverageIncomplete(got);
+
       if (intercepted.length) {
+        if (intercepted.some((it) => isChatTrack(it))) sawChatCandidate = true;
         const picked = pickFromIntercepted(intercepted, { allowFallback: false });
-        if (picked.cues.length) {
-          got = picked.cues;
-          diag('已拦截字幕轨道: ' + (picked.track.lang || '?') + (picked.track.kind === 'asr' ? ' (自动)' : ' (人工)'), true);
-        } else {
-          const fb = pickFromIntercepted(intercepted, { allowFallback: true });
-          if (fb.cues.length) {
-            fallbackIntercepted = fb.cues;
-            fallbackInterceptedLang = fb.track.lang || '?';
-            diag('拦截轨道语言为 ' + fallbackInterceptedLang + '，尝试改拉更匹配源语言的轨道…', true);
+        if (picked.track) {
+          let pickedCues = picked.cues;
+          if (!pickedCues.length && picked.track.url) {
+            pickedCues = await fetchTimedText(picked.track.url, true);
+            if (isStale()) return;
+          }
+          if (pickedCues.length) {
+            const cleanPicked = normalizeCues(pickedCues);
+            const pickedIsChat = isChatTrack(picked.track) || looksLikeChatCues(cleanPicked);
+            const accepted = acceptCandidate(cleanPicked, pickedIsChat);
+            if (accepted) {
+              diag('已拦截字幕轨道: ' + (trackDisplayName(picked.track) || picked.track.lang || '?') + (picked.track.kind === 'asr' ? ' (自动)' : ' (人工)'), true);
+            } else if (pickedIsChat) {
+              diag('已忽略聊天回放字幕轨', true);
+            }
+          }
+        }
+        if (!got.length) {
+          const remainingIntercepted = picked.track
+            ? intercepted.filter((it) => it && it.url !== picked.track.url)
+            : intercepted;
+          const fb = pickFromIntercepted(remainingIntercepted, { allowFallback: true });
+          if (fb.track) {
+            let fbCues = fb.cues;
+            if (!fbCues.length && fb.track.url) {
+              fbCues = await fetchTimedText(fb.track.url, true);
+              if (isStale()) return;
+            }
+            if (fbCues.length) {
+              fallbackIntercepted = normalizeCues(fbCues);
+              fallbackInterceptedLang = trackDisplayName(fb.track) || fb.track.lang || '?';
+              diag('拦截轨道 ' + fallbackInterceptedLang + ' 将作为兜底，尝试改拉更匹配源语言的轨道…', true);
+            }
           }
         }
       }
 
       // --- Stage C: refetch HTML + timedtext（优先选中英文字幕或用户指定的 sourceLang）---
-      if (!got.length) {
-        diag('拦截无匹配轨道，尝试直接拉取…', true);
-        let tracks = await tracksFromBridge(1200);
+      if (needsMoreCoverage()) {
+        diag(got.length ? '已获取字幕覆盖不足，尝试直接拉取更完整轨道…' : '拦截无匹配轨道，尝试直接拉取…', true);
+        let tracks = await tracksFromBridge(1500);
         if (isStale()) return;
         if (!tracks.length) tracks = await tracksFromRefetch();
         if (isStale()) return;
         if (tracks.length) {
+          if (tracks.some((t) => isChatTrack(t))) sawChatCandidate = true;
           const track = pickTrack(tracks);
           if (track) {
-            diag('选中轨道 ' + (track.languageCode || track.vssId || '?') + (track.kind === 'asr' ? ' (自动)' : ' (人工)'), true);
-            got = await fetchTimedText(track.baseUrl, true);
+            diag('选中轨道 ' + (trackDisplayName(track) || track.languageCode || track.vssId || '?') + (track.kind === 'asr' ? ' (自动)' : ' (人工)'), true);
+            let candidate = await fetchTimedText(track.baseUrl, true);
             if (isStale()) return;
-            if (!got.length) got = await fetchTimedText(track.baseUrl, false);
+            if (!candidate.length) candidate = await fetchTimedText(track.baseUrl, false);
             if (isStale()) return;
-            if (!got.length) {
-              const potRes = await bridgeRequest({ __dshYTRequest: 'borrowPot', url: track.baseUrl }, '__dshYTPot', 1500);
+            if (!candidate.length) {
+              const potRes = await bridgeRequest({ __dshYTRequest: 'borrowPot', url: track.baseUrl }, '__dshYTPot', 2000);
               if (isStale()) return;
               if (potRes && potRes.url && potRes.url !== track.baseUrl) {
-                got = await fetchTimedText(potRes.url, true);
+                candidate = await fetchTimedText(potRes.url, true);
                 if (isStale()) return;
               }
+            }
+            if (candidate.length) {
+              const cleanCandidate = normalizeCues(candidate);
+              const candidateIsChat = isChatTrack(track) || looksLikeChatCues(cleanCandidate);
+              acceptCandidate(cleanCandidate, candidateIsChat);
             }
           }
         }
       }
 
       // --- Stage D: get_transcript API ---
-      if (!got.length) {
-        diag('timedtext 为空，尝试 transcript API…', true);
-        got = await fetchViaTranscriptApi();
+      if (needsMoreCoverage()) {
+        diag('timedtext 为空或覆盖不足，尝试 transcript API…', true);
+        const apiCues = await fetchViaTranscriptApi(isStale);
         if (isStale()) return;
+        consider(apiCues);
       }
 
       // --- Stage E: 转录稿面板兜底 ---
-      if (!got.length) {
-        diag('尝试打开转录稿面板…', true);
-        got = await fetchViaPanel();
+      if (needsMoreCoverage()) {
+        diag('尝试打开转录稿面板并加载全部字幕…', true);
+        const panelCues = await fetchViaPanel(isStale);
         if (isStale()) return;
+        consider(panelCues);
       }
 
       // --- Stage F: 仅当直接拉取全失败时，才退回已拦截到的非首选语言轨道 ---
@@ -2050,19 +2148,16 @@
       }
 
       if (!got.length) {
-        diag('未能获取字幕（视频可能无字幕或被 YouTube 限制）', true);
+        diag(sawChatCandidate
+          ? '仅检测到聊天回放字幕，已忽略（它不是视频语音字幕）'
+          : '未能获取字幕（视频可能无字幕或被 YouTube 限制）', true);
         return;
       }
 
       if (isStale()) return;
 
       // --- 归一化 ---
-      got.sort((a, b) => a.start - b.start);
-      for (let i = 0; i < got.length; i++) {
-        if (!(got[i].end > got[i].start)) {
-          got[i].end = i + 1 < got.length ? got[i + 1].start : got[i].start + 3;
-        }
-      }
+      got = normalizeCues(got);
       cues = got;
       computeSentences();
       ensureBottom();
@@ -2124,8 +2219,11 @@
       const check = () => {
         const el = document.querySelector('#movie_player');
         const v = document.querySelector('video');
-        if (el || v) {
-          // 播放器元素或 video 已出现
+        if (v && (v.readyState >= 1 || (Number.isFinite(v.duration) && v.duration > 0))) {
+          resolve(true);
+          return;
+        }
+        if (!v && el && Date.now() - start > 1500) {
           resolve(true);
           return;
         }
@@ -2138,31 +2236,54 @@
 
   // 等待拦截缓存出现（bridge 会推 __dshYTSubtitleLoaded 事件）
   function waitIntercepted(timeoutMs) {
-    return new Promise(async (resolve) => {
-      // 先看当前缓存
-      let dump = await bridgeRequest({ __dshYTRequest: 'dumpIntercepted' }, '__dshYTDump', 2000);
-      if (dump && dump.items && dump.items.length) { resolve(dump.items); return; }
-      // 等推送
+    return new Promise((resolve) => {
+      const currentItems = (items) => (items || []).filter((it) => it && it.v === currentVideoId);
       let done = false;
-      const items = [];
+      let waitTimer = null;
+      let graceTimer = null;
+      let latestItems = [];
+      const clearTimers = () => {
+        if (waitTimer) clearTimeout(waitTimer);
+        if (graceTimer) clearTimeout(graceTimer);
+      };
+      const finish = (items) => {
+        if (done) return;
+        done = true;
+        window.removeEventListener('message', onMsg);
+        clearTimers();
+        resolve(currentItems(items && items.length ? items : latestItems));
+      };
+      const acceptDump = (items) => {
+        const current = currentItems(items);
+        if (current.length) latestItems = current;
+        if (!current.length) return;
+        if (current.some((it) => !isChatTrack(it))) {
+          finish(current);
+          return;
+        }
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => finish(latestItems), 1200);
+        }
+      };
       const onMsg = (ev) => {
         if (ev.source !== window) return;
         const d = ev.data;
         if (d && d.__dshYTSubtitleLoaded) {
           // 收到推送后再 dump 一次
-          bridgeRequest({ __dshYTRequest: 'dumpIntercepted' }, '__dshYTDump', 2000).then((dump2) => {
-            if (!done) { done = true; window.removeEventListener('message', onMsg); clearTimeout(timer); resolve((dump2 && dump2.items) || []); }
+          bridgeRequest({ __dshYTRequest: 'dumpIntercepted' }, '__dshYTDump', 6000).then((dump2) => {
+            if (!done) acceptDump(dump2 && dump2.items);
           });
         }
       };
       window.addEventListener('message', onMsg);
-      const timer = setTimeout(async () => {
+      waitTimer = setTimeout(async () => {
         if (done) return;
-        done = true;
-        window.removeEventListener('message', onMsg);
-        const dump2 = await bridgeRequest({ __dshYTRequest: 'dumpIntercepted' }, '__dshYTDump', 2000);
-        resolve((dump2 && dump2.items) || []);
+        const dump2 = await bridgeRequest({ __dshYTRequest: 'dumpIntercepted' }, '__dshYTDump', 6000);
+        finish(dump2 && dump2.items);
       }, timeoutMs);
+      bridgeRequest({ __dshYTRequest: 'dumpIntercepted' }, '__dshYTDump', 6000).then((dump) => {
+        if (!done) acceptDump(dump && dump.items);
+      });
     });
   }
 
@@ -2212,10 +2333,28 @@
     return true;
   }
 
+  const CHAT_TRACK_NAME_RE = /(?:twitch\s*chat|live[\s-]*(?:stream[\s-]*)?(?:chat|comments)|stream[\s-]*chat|chat\s*(?:replay|log|transcript|subtitles?)|直播(?:间)?聊天|聊天(?:室|回放)|弹幕|チャット|채팅)/i;
+
+  function trackDisplayName(track) {
+    if (!track) return '';
+    const name = track.name;
+    if (typeof name === 'string') return name;
+    if (name && typeof name === 'object') {
+      if (typeof name.simpleText === 'string') return name.simpleText;
+      if (Array.isArray(name.runs)) return name.runs.map((r) => (r && r.text) || '').join('');
+    }
+    return typeof track.trackName === 'string' ? track.trackName : '';
+  }
+
+  function isChatTrack(track) {
+    return CHAT_TRACK_NAME_RE.test(trackDisplayName(track));
+  }
+
   // 统一选轨逻辑：
   // 1. 排除 YouTube 自动翻译轨（tlang 非空）。
-  // 2. 若用户显式设置了 sourceLang（非 auto），优先该语言（人工 > 自动），allowFallback=false 时不匹配则返回 null。
-  // 3. 若为 auto：避开目标语言（避免把中文译文当原文再翻译成中文），优先英文人工 > 英文自动 > 其他非目标人工 > 其他非目标自动。
+  // 2. 只接受语音/正常字幕轨，彻底排除「Live-stream chat / Twitch Chat」等聊天回放字幕。
+  // 3. 若用户显式设置了 sourceLang（非 auto），优先该语言（人工 > 自动），allowFallback=false 时不匹配则返回 null。
+  // 4. 若为 auto：避开目标语言（避免把中文译文当原文再翻译成中文），优先英文人工 > 英文自动 > 其他非目标人工 > 其他非目标自动。
   function selectPreferredTrack(tracks, opts) {
     const allowFallback = !opts || opts.allowFallback !== false;
     if (!tracks || !tracks.length) return null;
@@ -2225,25 +2364,33 @@
 
     const clean = tracks.filter((t) => t && !t.tlang);
     if (!clean.length) return null;
+    const nonChat = clean.filter((t) => !isChatTrack(t));
+    if (!nonChat.length) return null;
+    const preferred = nonChat;
     const getCode = (t) => t.languageCode || t.lang || '';
+    const matchExplicit = (pool) => {
+      const exactManual = pool.find((t) => isManualTrack(t) && normLangCode(getCode(t)) === sourceLang);
+      if (exactManual) return exactManual;
+      const baseManual = pool.find((t) => isManualTrack(t) && langMatches(getCode(t), sourceLang));
+      if (baseManual) return baseManual;
+      const exactAsr = pool.find((t) => !isManualTrack(t) && normLangCode(getCode(t)) === sourceLang);
+      if (exactAsr) return exactAsr;
+      const baseAsr = pool.find((t) => !isManualTrack(t) && langMatches(getCode(t), sourceLang));
+      if (baseAsr) return baseAsr;
+      return null;
+    };
 
     if (sourceLang && sourceLang !== 'auto') {
-      const exactManual = clean.find((t) => isManualTrack(t) && normLangCode(getCode(t)) === sourceLang);
-      if (exactManual) return exactManual;
-      const baseManual = clean.find((t) => isManualTrack(t) && langMatches(getCode(t), sourceLang));
-      if (baseManual) return baseManual;
-      const exactAsr = clean.find((t) => !isManualTrack(t) && normLangCode(getCode(t)) === sourceLang);
-      if (exactAsr) return exactAsr;
-      const baseAsr = clean.find((t) => !isManualTrack(t) && langMatches(getCode(t), sourceLang));
-      if (baseAsr) return baseAsr;
-      return allowFallback ? (clean.find(isManualTrack) || clean[0]) : null;
+      const matched = matchExplicit(preferred);
+      if (matched) return matched;
+      return allowFallback ? (preferred.find(isManualTrack) || preferred[0]) : null;
     }
 
     // auto 模式：先剔除与目标语言相同的轨道（除非只剩目标语言轨道）
     const nonTarget = targetCode
-      ? clean.filter((t) => !langMatches(getCode(t), targetCode))
-      : clean;
-    const pool = nonTarget.length ? nonTarget : clean;
+      ? preferred.filter((t) => !langMatches(getCode(t), targetCode))
+      : preferred;
+    const pool = nonTarget.length ? nonTarget : preferred;
 
     const wantEnglish = !targetCode || !langMatches('en', targetCode);
     if (wantEnglish) {
@@ -2265,6 +2412,7 @@
     if (!local.length) return { track: null, cues: [] };
     const chosen = selectPreferredTrack(local, opts);
     if (!chosen) return { track: null, cues: [] };
+    if (typeof chosen.raw !== 'string' || !chosen.raw) return { track: chosen, cues: [] };
     try {
       const j = JSON.parse(chosen.raw);
       return { track: chosen, cues: cuesFromJson3(j) };
@@ -2309,10 +2457,12 @@
       const list = (pr.captions.playerCaptionsTracklistRenderer || {}).captionTracks || [];
       return list.filter((t) => t && t.baseUrl).map((t) => ({
         baseUrl: t.baseUrl,
-        name: (t.name && t.name.simpleText) || '',
+        name: t.name || '',
         vssId: t.vssId || '',
         languageCode: t.languageCode || '',
-        kind: t.kind || ''
+        kind: t.kind || '',
+        trackName: t.trackName || '',
+        tlang: t.tlang || ''
       }));
     } catch (e) {
       return [];
@@ -2337,6 +2487,7 @@
       if (!resp.ok) return [];
       const text = await resp.text();
       if (!text.trim()) return [];
+      if (text.length > MAX_TIMEDTEXT_CHARS) return [];
       if (asJson3) {
         const j = JSON.parse(text);
         return cuesFromJson3(j);
@@ -2360,7 +2511,9 @@
 
   /* ---------- Path 3: get_transcript API ---------- */
 
-  async function fetchViaTranscriptApi() {
+  async function fetchViaTranscriptApi(shouldStop) {
+    const cues = [];
+    const seenCueKeys = new Set();
     try {
       let html = lastHtml;
       if (!html) {
@@ -2386,33 +2539,56 @@
       }
       if (idToken) headers['X-Youtube-Identity-Token'] = idToken;
 
-      const cues = [];
+      const seenTokens = new Set();
+      let emptyPages = 0;
       let payload = { context, params };
-      for (let page = 0; page < 20; page++) {
-        const resp = await fetch(
-          'https://www.youtube.com/youtubei/v1/get_transcript?key=' + encodeURIComponent(apiKey) + '&prettyPrint=false',
-          { method: 'POST', credentials: 'include', headers, body: JSON.stringify(payload) }
-        );
-        if (!resp.ok) return cues;
-        const data = await resp.json();
+      const deadline = Date.now() + 90000;
+      for (let page = 0; page < 200 && Date.now() < deadline; page++) {
+        if (typeof shouldStop === 'function' && shouldStop()) break;
+        let resp;
+        try {
+          resp = await fetch(
+            'https://www.youtube.com/youtubei/v1/get_transcript?key=' + encodeURIComponent(apiKey) + '&prettyPrint=false',
+            { method: 'POST', credentials: 'include', headers, body: JSON.stringify(payload) }
+          );
+        } catch (e) {
+          break;
+        }
+        if (!resp.ok) break;
+        let data;
+        try {
+          data = await resp.json();
+        } catch (e) {
+          break;
+        }
+        if (typeof shouldStop === 'function' && shouldStop()) break;
         const segments = [];
         collectNodes(data, 'transcriptSegmentRenderer', segments);
+        let added = 0;
         for (const s of segments) {
           const runs = (s.snippet && s.snippet.runs) || [];
           const text = runs.map((r) => r.text || '').join('').replace(/\s+/g, ' ').trim();
           if (!text) continue;
           const startMs = parseFloat(s.startMs || '0');
           const endMs = parseFloat(s.endMs || '0');
+          if (!Number.isFinite(startMs)) continue;
+          const key = Math.round(startMs) + '|' + Math.round(endMs) + '|' + text;
+          if (seenCueKeys.has(key)) continue;
+          seenCueKeys.add(key);
           cues.push({ start: startMs / 1000, end: endMs / 1000, text });
+          added += 1;
         }
-        const token = findContinuation(data);
+        emptyPages = added > 0 ? 0 : emptyPages + 1;
+        if (emptyPages >= 2) break;
+        const token = findContinuation(data, seenTokens);
         if (!token) break;
+        seenTokens.add(token);
         payload = { context, continuation: token };
       }
-      return cues;
     } catch (e) {
-      return [];
+      // 保留已成功分页取回的片段
     }
+    return cues;
   }
 
   function extractInnertube(html) {
@@ -2448,7 +2624,9 @@
     }
   }
 
-  function findContinuation(data) {
+  function findContinuation(data, excludeTokens) {
+    const excluded = excludeTokens || new Set();
+    const tokens = [];
     const lists = [];
     collectNodes(data, 'transcriptSegmentListRenderer', lists);
     for (const list of lists) {
@@ -2457,18 +2635,30 @@
         const token =
           (c.nextContinuationData && c.nextContinuationData.continuation) ||
           (c.continuationCommand && c.continuationCommand.token);
-        if (token) return token;
+        if (token) tokens.push(token);
       }
     }
     const cmds = [];
-    collectNodes(data, 'continuationCommand', cmds);
-    return (cmds[0] && cmds[0].token) || '';
+    for (const list of lists) collectNodes(list, 'continuationCommand', cmds);
+    if (!cmds.length) {
+      for (const key of ['transcriptRenderer', 'transcriptSearchPanelRenderer']) {
+        const renderers = [];
+        collectNodes(data, key, renderers);
+        for (const renderer of renderers) collectNodes(renderer, 'continuationCommand', cmds);
+      }
+    }
+    for (const c of cmds) if (c && c.token) tokens.push(c.token);
+    for (const token of tokens) {
+      if (token && !excluded.has(token)) return token;
+    }
+    return '';
   }
 
   /* ---------- Path 4: 驱动「显示转录稿」面板 ---------- */
 
-  async function fetchViaPanel() {
+  async function fetchViaPanel(shouldStop) {
     try {
+      if (typeof shouldStop === 'function' && shouldStop()) return [];
       // 已开的面板直接抓
       let found = extractPanelCues();
       if (!found.length) {
@@ -2479,6 +2669,7 @@
             try { more.scrollIntoView({ block: 'center' }); } catch (e) {}
             more.click();
             await sleep(1500);
+            if (typeof shouldStop === 'function' && shouldStop()) return [];
           }
           btn = findShowTranscriptButton();
         }
@@ -2487,15 +2678,17 @@
         btn.click();
         const deadline = Date.now() + 20000;
         while (!found.length && Date.now() < deadline) {
+          if (typeof shouldStop === 'function' && shouldStop()) return [];
           await sleep(400);
           found = extractPanelCues();
         }
       }
-      if (found.length) found = await loadAllPanelCues(found);
-      closeTranscriptPanel();
+      if (found.length) found = await loadAllPanelCues(found, shouldStop);
       return found;
     } catch (e) {
       return [];
+    } finally {
+      closeTranscriptPanel();
     }
   }
 
@@ -2527,13 +2720,87 @@
     return s;
   }
 
-  // 从所有 engagement panel 中抓字幕段（经典 + 新版渲染器）。
+  function getTranscriptPanelRoots() {
+    const panels = Array.from(document.querySelectorAll('ytd-engagement-panel-section-list-renderer'));
+    if (!panels.length) return [];
+    const matched = [];
+    for (const panel of panels) {
+      try {
+        if (panel.hidden || (panel.getAttribute && panel.getAttribute('aria-hidden') === 'true')) continue;
+        const visibility = (panel.getAttribute && panel.getAttribute('visibility')) || '';
+        if (/HIDDEN|COLLAPSED/i.test(visibility)) continue;
+        const rects = panel.getClientRects ? panel.getClientRects() : null;
+        if (rects && rects.length === 0) continue;
+        const targetId = (panel.getAttribute && (panel.getAttribute('target-id') || '')) || '';
+        const label = (panel.getAttribute && (panel.getAttribute('aria-label') || '')) || '';
+        let isTranscript = /transcript|转写|转录|文字记录/i.test(targetId + ' ' + label);
+        if (!isTranscript) {
+          isTranscript = deepElements(panel).some((el) => {
+            const tag = (el.tagName || '').toUpperCase();
+            return tag === 'YTD-TRANSCRIPT-SEGMENT-RENDERER' ||
+              tag === 'TRANSCRIPT-SEGMENT-VIEW-MODEL' ||
+              tag === 'YTD-TRANSCRIPT-RENDERER';
+          });
+        }
+        if (isTranscript) {
+          matched.push({ panel, expanded: /EXPANDED|VISIBLE/i.test(visibility) });
+        }
+      } catch (e) { /* best effort */ }
+    }
+    const expanded = matched.filter((item) => item.expanded);
+    return (expanded.length ? expanded : matched).map((item) => item.panel);
+  }
+
+  // 只读转录稿面板内部的可滚动容器，绝不滚动扩展自己的右侧列表或其他页面区域。
+  function findTranscriptScroller() {
+    const panels = getTranscriptPanelRoots();
+    if (!panels.length) return null;
+    let best = null;
+    let bestScore = -1;
+    for (const root of panels) {
+      if (!root) continue;
+      for (const el of deepElements(root)) {
+        try {
+          if (el.id === 'dsh-stage' || (el.closest && el.closest('#dsh-stage'))) continue;
+          if (el.clientHeight < 80 || el.scrollHeight <= el.clientHeight + 20) continue;
+          const score = el.scrollHeight - el.clientHeight;
+          if (score > bestScore) {
+            best = el;
+            bestScore = score;
+          }
+        } catch (e) { /* best effort */ }
+      }
+    }
+    return best;
+  }
+
+  function clickTranscriptMore() {
+    const panels = getTranscriptPanelRoots();
+    for (const root of panels) {
+      for (const el of deepElements(root)) {
+        const tag = (el.tagName || '').toUpperCase();
+        if (tag !== 'BUTTON' && tag !== 'TP-YT-PAPER-BUTTON' && tag !== 'YTD-BUTTON-RENDERER') continue;
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!/^(more|show more|load more|加载更多|显示更多|查看更多)$/i.test(text)) continue;
+        if (el.offsetParent === null) continue;
+        try {
+          el.click();
+          return true;
+        } catch (e) { /* best effort */ }
+      }
+    }
+    return false;
+  }
+
+  // 只从转录稿面板抓字幕段（经典 + 新版渲染器），按「开始时间 + 文本」去重，
+  // 避免同一秒内的多条聊天字幕被误删，也避免旧/新面板重复节点造成重复字幕。
   function extractPanelCues() {
     const cues = [];
-    const panels = document.querySelectorAll('ytd-engagement-panel-section-list-renderer');
+    const roots = getTranscriptPanelRoots();
+    if (!roots.length) return [];
     const seen = new Set();
-    const collect = (panel) => {
-      for (const el of deepElements(panel)) {
+    const collect = (root) => {
+      for (const el of deepElements(root)) {
         const tag = (el.tagName || '').toUpperCase();
         if (tag === 'YTD-TRANSCRIPT-SEGMENT-RENDERER') {
           if (seen.has(el)) continue;
@@ -2558,35 +2825,69 @@
         }
       }
     };
-    for (const p of panels) collect(p);
-    // 去重 + 排序
-    cues.sort((a, b) => a.start - b.start);
-    const out = [];
+    for (const root of roots) collect(root);
+    const byKey = new Map();
     for (const c of cues) {
-      const last = out[out.length - 1];
-      if (last && Math.abs(last.start - c.start) < 0.001) {
-        if (c.text.length > last.text.length) out[out.length - 1] = c;
-      } else out.push(c);
+      if (!c || !c.text) continue;
+      const key = Math.round(c.start * 1000) + '|' + c.text;
+      const prev = byKey.get(key);
+      if (!prev || c.text.length > prev.text.length) byKey.set(key, c);
     }
-    return out;
+    return Array.from(byKey.values()).sort((a, b) => a.start - b.start);
   }
 
-  async function loadAllPanelCues(cues) {
-    // 虚拟列表：滚动到底部加载更多
-    const scrollers = deepElements(document.body).filter((el) => {
+  async function loadAllPanelCues(cues, shouldStop) {
+    const byKey = new Map();
+    const merge = (list) => {
+      let added = 0;
+      for (const c of (list || [])) {
+        if (!c || !c.text) continue;
+        const key = Math.round(c.start * 1000) + '|' + c.text;
+        const prev = byKey.get(key);
+        if (!prev) {
+          byKey.set(key, c);
+          added += 1;
+        } else if (c.text.length > prev.text.length) {
+          byKey.set(key, c);
+        }
+      }
+      return added;
+    };
+    merge(cues);
+    // 虚拟列表/懒加载：持续滚动转录稿面板自身到底部，累积每一批新字幕。
+    let idleRounds = 0;
+    const startedAt = Date.now();
+    const maxDurationMs = 90000;
+    for (let round = 0; round < 400 && idleRounds < 2 && Date.now() - startedAt < maxDurationMs; round++) {
+      if (typeof shouldStop === 'function' && shouldStop()) break;
+      const scroller = findTranscriptScroller();
+      if (!scroller) break;
+      const beforeCount = byKey.size;
+      const beforeHeight = scroller.scrollHeight;
       try {
-        return el.scrollHeight > el.clientHeight + 50 && el.clientHeight > 100;
-      } catch (e) { return false; }
-    });
-    let stable = 0;
-    for (let i = 0; i < 8 && stable < 2 && scrollers.length; i++) {
-      const sc = scrollers.sort((a, b) => a.clientHeight - b.clientHeight)[0];
-      sc.scrollTop = sc.scrollHeight;
-      await sleep(600);
-      const now = extractPanelCues();
-      if (now.length > cues.length) { cues = now; stable = 0; } else stable++;
+        scroller.scrollTop = scroller.scrollHeight;
+        scroller.dispatchEvent(new Event('scroll'));
+      } catch (e) { break; }
+      let grew = false;
+      let pageAdvanced = false;
+      for (let poll = 0; poll < 6; poll++) {
+        await sleep(250);
+        if (typeof shouldStop === 'function' && shouldStop()) break;
+        if (merge(extractPanelCues()) > 0) {
+          grew = true;
+          break;
+        }
+        if (poll === 3) clickTranscriptMore();
+        const nowScroller = findTranscriptScroller();
+        if (nowScroller && nowScroller.scrollHeight > beforeHeight + 20) pageAdvanced = true;
+        if (Date.now() - startedAt >= maxDurationMs) break;
+      }
+      if (typeof shouldStop === 'function' && shouldStop()) break;
+      if (grew || byKey.size > beforeCount) idleRounds = 0;
+      else if (pageAdvanced && idleRounds === 0) idleRounds = 1;
+      else idleRounds += 1;
     }
-    return cues;
+    return Array.from(byKey.values()).sort((a, b) => a.start - b.start);
   }
 
   const TRANSCRIPT_LABELS =
@@ -2669,6 +2970,116 @@
       h = Math.imul(h, 16777619);
     }
     return (h >>> 0).toString(36);
+  }
+
+  function normalizeCueText(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function dedupeCues(list) {
+    const byKey = new Map();
+    for (const c of (list || [])) {
+      if (!c || !Number.isFinite(c.start) || c.start < 0) continue;
+      const text = normalizeCueText(c.text);
+      if (!text) continue;
+      const end = Number.isFinite(c.end) && c.end > c.start ? c.end : c.start;
+      const key = Math.round(c.start * 1000) + '|' + text;
+      const prev = byKey.get(key);
+      const nextHasWords = Array.isArray(c.words) && c.words.length > 0;
+      const prevHasWords = !!(prev && Array.isArray(prev.words) && prev.words.length > 0);
+      if (!prev || (nextHasWords && !prevHasWords) || (nextHasWords === prevHasWords && end > prev.end)) {
+        byKey.set(key, Object.assign({}, c, { start: c.start, end, text }));
+      }
+    }
+    return Array.from(byKey.values());
+  }
+
+  function normalizeCues(list) {
+    const out = dedupeCues(list);
+    out.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+    for (let i = 0; i < out.length; i++) {
+      if (out[i].end > out[i].start) continue;
+      let nextStart = null;
+      for (let j = i + 1; j < out.length; j++) {
+        if (out[j].start > out[i].start + 0.001) {
+          nextStart = out[j].start;
+          break;
+        }
+      }
+      const delta = nextStart != null ? nextStart - out[i].start : 3;
+      out[i].end = out[i].start + Math.min(15, Math.max(0.8, delta));
+    }
+    return out;
+  }
+
+  function cuesLastStart(list) {
+    let last = 0;
+    for (const c of (list || [])) {
+      if (c && Number.isFinite(c.start) && c.start > last) last = c.start;
+    }
+    return last;
+  }
+
+  function coverageGapTolerance(duration) {
+    if (Number.isFinite(duration) && duration > 0) {
+      return Math.max(180, Math.min(600, duration * 0.15));
+    }
+    return 180;
+  }
+
+  function isCueCoverageIncomplete(list) {
+    if (!list || !list.length) return true;
+    const v = videoEl();
+    const dur = v && Number.isFinite(v.duration) ? v.duration : (v && v.duration === Infinity ? Infinity : NaN);
+    const current = v && Number.isFinite(v.currentTime) ? v.currentTime : 0;
+    const last = cuesLastStart(list);
+    const tolerance = coverageGapTolerance(dur);
+    if (dur === Infinity) return current > 0 && current - last > tolerance;
+    if (!(dur > 0)) return true;
+    if (dur - last > tolerance) return true;
+    if (current > 0 && current - last > tolerance) return true;
+    return false;
+  }
+
+  function candidateIsBetter(next, current) {
+    if (!next || !next.length) return false;
+    if (!current || !current.length) return true;
+    const nextLast = cuesLastStart(next);
+    const curLast = cuesLastStart(current);
+    if (nextLast > curLast + 1) return true;
+    if (Math.abs(nextLast - curLast) <= 1) return next.length > current.length;
+    return false;
+  }
+
+  function looksLikeChatCues(list) {
+    const sample = (list || []).slice(0, 100).filter((c) => c && c.text);
+    if (sample.length < 5) return false;
+    let chatLike = 0;
+    let chatSignals = 0;
+    let repeatedStarts = 0;
+    const prefixes = new Set();
+    const starts = new Set();
+    for (const c of sample) {
+      const text = String(c.text).trim();
+      const startKey = Math.round((Number(c.start) || 0) * 1000);
+      if (starts.has(startKey)) repeatedStarts += 1;
+      else starts.add(startKey);
+      if (text.length < 220) {
+        const m = text.match(/^([^:：]{1,40})[:：]\s+\S/);
+        if (m) {
+          chatLike += 1;
+          prefixes.add(m[1].trim().toLowerCase());
+        }
+      }
+      if (/gifted\s+(?:a\s+)?(?:tier|sub|membership)|subscriber|bits|cheer|raid|赠送.{0,12}(?:会员|订阅|舰长|礼物)/i.test(text)) {
+        chatSignals += 1;
+      }
+    }
+    const ratio = chatLike / sample.length;
+    const structural = (ratio >= 0.65 && prefixes.size >= 4) ||
+      (ratio >= 0.8 && repeatedStarts >= 2);
+    const giftStructure = chatSignals >= 2 && (ratio >= 0.25 || repeatedStarts >= 2);
+    return structural || giftStructure;
   }
 
   function cuesFromJson3(data) {

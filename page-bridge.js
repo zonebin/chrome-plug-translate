@@ -56,7 +56,9 @@
           name: (t.name && (t.name.simpleText || (t.name.runs || []).map(r => r.text).join(''))) || '',
           vssId: t.vssId || '',
           languageCode: t.languageCode || '',
-          kind: t.kind || ''
+          kind: t.kind || '',
+          trackName: t.trackName || '',
+          tlang: t.tlang || ''
         });
       }
     } catch (e) {}
@@ -64,9 +66,47 @@
   }
 
   // ------- XHR hook（字幕拦截核心）-------
-  const timedtextRaw = {};    // responseURL -> json3 文本（最多 8 条）
+  const MAX_TIMEDTEXT_BODY = 32 * 1024 * 1024;
+  const MAX_TIMEDTEXT_CACHE = 64 * 1024 * 1024;
+  const MAX_TIMEDTEXT_ENTRIES = 8;
+  const timedtextRaw = {};    // responseURL -> json3 文本（最多 8 条 / 64 MB）
   const timedtextInflight = new Map(); // responseURL -> 时间戳
+  const recentPots = new Map(); // videoId -> { pot, potc, ts }
   const rejectedURLs = new Set();
+
+  function rememberTimedtextPot(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      const pot = u.searchParams.get('pot');
+      if (!pot) return;
+      const vid = u.searchParams.get('v') || currentVideoId() || '';
+      recentPots.delete(vid);
+      recentPots.set(vid, {
+        pot,
+        potc: u.searchParams.get('potc') || '',
+        ts: Date.now()
+      });
+      while (recentPots.size > 12) {
+        const oldest = recentPots.keys().next().value;
+        if (!oldest) break;
+        recentPots.delete(oldest);
+      }
+    } catch (e) {}
+  }
+
+  function rememberTimedtext(url, body) {
+    if (Object.prototype.hasOwnProperty.call(timedtextRaw, url)) delete timedtextRaw[url];
+    timedtextRaw[url] = body;
+    const keys = Object.keys(timedtextRaw);
+    let total = keys.reduce((sum, key) => sum + (timedtextRaw[key] ? timedtextRaw[key].length : 0), 0);
+    while (keys.length > MAX_TIMEDTEXT_ENTRIES || total > MAX_TIMEDTEXT_CACHE) {
+      const oldest = keys.shift();
+      if (!oldest) break;
+      const removed = timedtextRaw[oldest] || '';
+      delete timedtextRaw[oldest];
+      total -= removed.length;
+    }
+  }
 
   const origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
@@ -74,6 +114,7 @@
     if (/api\/timedtext/.test(a)) {
       const full = /^https?:/.test(a) ? a : location.origin + a;
       timedtextInflight.set(full, Date.now());
+      rememberTimedtextPot(full);
       this.addEventListener('loadend', () => timedtextInflight.delete(full), { once: true });
     }
     return origOpen.apply(this, [method, url]);
@@ -102,11 +143,12 @@
               : self.response ? JSON.stringify(self.response)
               : self.responseText || '';
           } catch (e) {}
-          if (body && body.length <= 2 * 1024 * 1024 && /^\s*\{/.test(body) && body.indexOf('"events"') >= 0) {
-            timedtextRaw[url] = body;
-            const keys = Object.keys(timedtextRaw);
-            if (keys.length > 8) delete timedtextRaw[keys[0]];
+          if (body && body.length <= MAX_TIMEDTEXT_BODY && /^\s*\{/.test(body) && body.indexOf('"events"') >= 0) {
+            rememberTimedtext(url, body);
             notifySubtitlesReady(url);
+          } else if (body && body.length > MAX_TIMEDTEXT_BODY) {
+            rejectedURLs.add(url);
+            window.postMessage({ __dshYTRejected: { url, reason: 'too_large' } }, '*');
           } else if (!body) {
             // 空响应：YouTube 拒绝了这次请求
             rejectedURLs.add(url);
@@ -150,18 +192,65 @@
     return null;
   }
 
-  // 供 content script 拉取全部拦截缓存（带元数据）
-  function dumpIntercepted() {
+  function trackKeyFromParams(params) {
+    return [
+      params.get('v') || currentVideoId() || '',
+      params.get('lang') || '',
+      params.get('kind') || '',
+      params.get('tlang') || ''
+    ].join('|');
+  }
+
+  function trackMetadataForURL(url, tracks) {
+    try {
+      const targetURL = new URL(url);
+      const targetKey = trackKeyFromParams(targetURL.searchParams);
+      const volatile = new Set(['fmt', 'pot', 'potc', 'expire', 'ip', 'ipbits', 'signature', 'sparams', 'c', 'hl', 'xorb', 'rn']);
+      let bestTrack = null;
+      let bestScore = -1;
+      let tied = false;
+      for (const track of tracks || []) {
+        if (!track || !track.baseUrl) continue;
+        const candidateURL = new URL(track.baseUrl, location.origin);
+        if (trackKeyFromParams(candidateURL.searchParams) !== targetKey) continue;
+        let score = 0;
+        for (const [key, value] of candidateURL.searchParams) {
+          if (!volatile.has(key) && targetURL.searchParams.get(key) === value) score += 1;
+        }
+        if (score > bestScore) {
+          bestTrack = track;
+          bestScore = score;
+          tied = false;
+        } else if (score === bestScore) {
+          tied = true;
+        }
+      }
+      return tied ? null : bestTrack;
+    } catch (e) {}
+    return null;
+  }
+
+  // 供 content script 拉取当前视频的拦截缓存（带轨道元数据）
+  function dumpIntercepted(videoId) {
     const out = [];
+    const wantedVideoId = videoId || currentVideoId();
+    let tracks = [];
+    try { tracks = extractTracks().tracks || []; } catch (e) {}
     for (const url in timedtextRaw) {
       try {
         const u = new URL(url);
+        const vid = u.searchParams.get('v');
+        if (wantedVideoId && vid !== wantedVideoId) continue;
+        const meta = trackMetadataForURL(url, tracks);
         out.push({
           url,
-          v: u.searchParams.get('v'),
+          v: vid,
           lang: u.searchParams.get('lang') || '',
           kind: u.searchParams.get('kind') || '',
           tlang: u.searchParams.get('tlang') || '',
+          name: meta ? meta.name || '' : '',
+          vssId: meta ? meta.vssId || '' : '',
+          languageCode: meta ? meta.languageCode || '' : '',
           raw: timedtextRaw[url]
         });
       } catch (e) {}
@@ -173,6 +262,13 @@
   function borrowPot(targetUrl) {
     try {
       const u = new URL(targetUrl);
+      const vid = u.searchParams.get('v') || currentVideoId() || '';
+      const recent = recentPots.get(vid);
+      if (recent && Date.now() - recent.ts <= 120000) {
+        u.searchParams.set('pot', recent.pot);
+        if (recent.potc) u.searchParams.set('potc', recent.potc);
+        return u.toString();
+      }
       for (const [inf, ts] of timedtextInflight) {
         if (Date.now() - ts > 120000) continue;
         try {
@@ -256,7 +352,7 @@
         __dshYTFindResult: { url: reqUrl, videoId, found: !!j, corpus: j || null }
       }, '*');
     } else if (type === 'dumpIntercepted') {
-      const dump = dumpIntercepted();
+      const dump = dumpIntercepted(videoId);
       window.postMessage({
         __dshYTDump: { videoId, items: dump }
       }, '*');
