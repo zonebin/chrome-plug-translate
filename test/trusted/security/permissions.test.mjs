@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemoryPermissions } from '../../../src/trusted/permissions/memory-permissions.mjs';
 import { createHostPermissionRegistry } from '../../../src/trusted/permissions/host-permissions.mjs';
+import { createMemoryKv } from '../../../src/trusted/security/memory-kv.mjs';
 import { TrustError } from '../../../src/trusted/security/errors.mjs';
 
 test('host permission registry never requests or removes permissions during construction', async () => {
@@ -137,4 +138,76 @@ test('origin normalization canonicalizes case and default ports but rejects ambi
       (error) => error instanceof TrustError && error.code === 'INVALID_ORIGIN',
     );
   }
+});
+
+test('fresh registry records removal events without re-granting and skips wildcards or fixed hosts', async () => {
+  const memory = createMemoryPermissions();
+  const registry = createHostPermissionRegistry({
+    permissions: memory.api,
+    fixedHosts: ['https://api.openai.com'],
+  });
+  const removed = await registry.handlePermissionRemoved([
+    'https://api.example.com/*',
+    'https://API.Example.COM/*',
+    'https://*.wildcard.example/*',
+    '<all_urls>',
+    'https://api.openai.com/*',
+    'http://insecure.example/*',
+  ]);
+  assert.equal(removed, 1);
+
+  const status = await registry.getStatus('https://api.example.com');
+  assert.equal(status.granted, false);
+  assert.equal(status.fixed, false);
+  assert.equal(status.decision, 'revoked');
+
+  const fixedStatus = await registry.getStatus('https://api.openai.com');
+  assert.equal(fixedStatus.granted, true);
+  assert.equal(fixedStatus.decision, 'fixed');
+
+  const known = await registry.getKnownStatuses();
+  const byOrigin = Object.fromEntries(known.map((entry) => [entry.origin, entry]));
+  assert.deepEqual(Object.keys(byOrigin).sort(), [
+    'https://api.example.com',
+    'https://api.openai.com',
+  ]);
+  assert.equal(byOrigin['https://api.example.com'].decision, 'revoked');
+});
+
+test('permission decisions and revocations persist across simulated service-worker restarts', async () => {
+  const kv = createMemoryKv();
+  const memory = createMemoryPermissions({ onRequest: async (origins) => !origins[0].includes('denied') });
+  const first = createHostPermissionRegistry({
+    permissions: memory.api,
+    kv,
+    fixedHosts: ['https://api.openai.com'],
+  });
+
+  await first.request('https://api.granted.example', { userGesture: true });
+  await first.request('https://api.denied.example', { userGesture: true });
+  await first.handlePermissionRemoved(['https://api.removed-cold.example/*']);
+
+  // Simulate external browser revocation + service-worker restart (fresh registry instance)
+  memory.revoke('https://api.granted.example/*');
+  const restarted = createHostPermissionRegistry({
+    permissions: memory.api,
+    kv,
+    fixedHosts: ['https://api.openai.com'],
+  });
+
+  assert.equal((await restarted.getStatus('https://api.granted.example')).decision, 'revoked');
+  assert.equal((await restarted.getStatus('https://api.denied.example')).decision, 'denied');
+  assert.equal((await restarted.getStatus('https://api.denied.example')).reason, 'user_denied');
+  assert.equal((await restarted.getStatus('https://api.removed-cold.example')).decision, 'revoked');
+  assert.equal((await restarted.getStatus('https://api.never-seen.example')).decision, 'unknown');
+  assert.equal(await restarted.isAuthorized('https://api.granted.example'), false);
+
+  const known = await restarted.getKnownStatuses();
+  const origins = known.map((entry) => entry.origin).sort();
+  assert.deepEqual(origins, [
+    'https://api.denied.example',
+    'https://api.granted.example',
+    'https://api.openai.com',
+    'https://api.removed-cold.example',
+  ]);
 });

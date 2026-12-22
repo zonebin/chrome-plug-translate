@@ -182,6 +182,15 @@ export function createMessageService(options = {}) {
         if (connectionTest === undefined || typeof connectionTest.run !== 'function') {
           throw new TrustError('UNAVAILABLE', 'Connection tests are not available.');
         }
+        if (payload.baseUrl !== undefined) {
+          if (
+            permissions === undefined ||
+            typeof permissions.assertAuthorized !== 'function'
+          ) {
+            throw new TrustError('UNAVAILABLE', 'Permissions are not available.');
+          }
+          await permissions.assertAuthorized(payload.baseUrl);
+        }
         return connectionTest.run(payload);
       }
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLeaseManager } from '../../../src/trusted/security/leases.mjs';
+import { createMemoryKv } from '../../../src/trusted/security/memory-kv.mjs';
 import { TrustError } from '../../../src/trusted/security/errors.mjs';
 import {
   createClock,
@@ -515,4 +516,234 @@ test('failed requests are terminal for that request id and cannot commit', () =>
     () => manager.failRequest(context, { leaseId: lease.leaseId, requestId: 'missing' }),
     (error) => error.code === 'REQUEST_NOT_FOUND',
   );
+});
+
+test('transactional and guarded commits leave storage unchanged on cancellation or settings change', () => {
+  const { manager, context, state, clock } = setup();
+  const storage = new Map([['entry-1', 'original']]);
+
+  // 1. Cancellation during prepare prevents commit from running
+  const lease1 = openLease(manager, context);
+  const req1 = openRequest(manager, context, lease1, 'req-cancel-prepare');
+  let commitRan1 = false;
+  let rolledBack1 = false;
+  assert.throws(
+    () =>
+      manager.completeRequest(
+        context,
+        { leaseId: lease1.leaseId, requestId: req1.requestId },
+        {
+          prepare() {
+            manager.cancelRequest(context, { leaseId: lease1.leaseId, requestId: req1.requestId });
+            return { key: 'entry-1', next: 'stale-value' };
+          },
+          commit(_receipt, _guard, staged) {
+            commitRan1 = true;
+            storage.set(staged.key, staged.next);
+          },
+          rollback() {
+            rolledBack1 = true;
+          },
+        },
+      ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.equal(commitRan1, false);
+  assert.equal(rolledBack1, true);
+  assert.equal(storage.get('entry-1'), 'original');
+
+  // 2. Settings change during prepare prevents commit from running
+  const lease2 = openLease(manager, context, 'video-b', 'v1');
+  const req2 = openRequest(manager, context, lease2, 'req-settings-prepare');
+  let commitRan2 = false;
+  assert.throws(
+    () =>
+      manager.completeRequest(
+        context,
+        { leaseId: lease2.leaseId, requestId: req2.requestId },
+        {
+          prepare() {
+            state.settingsVersion += 1;
+            return { key: 'entry-1', next: 'old-settings-value' };
+          },
+          commit(_receipt, _guard, staged) {
+            commitRan2 = true;
+            storage.set(staged.key, staged.next);
+          },
+        },
+      ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.equal(commitRan2, false);
+  assert.equal(storage.get('entry-1'), 'original');
+  assert.equal(req2.signal.aborted, true);
+  assert.equal(req2.signal.reason, 'SETTINGS_CHANGED');
+
+  // 3. Guarded callback prevents mutation when cancelled or settings change before write
+  const lease3 = openLease(manager, context, 'video-c', 'v1');
+  const req3 = openRequest(manager, context, lease3, 'req-guard');
+  assert.throws(
+    () =>
+      manager.completeRequest(
+        context,
+        { leaseId: lease3.leaseId, requestId: req3.requestId },
+        (_receipt, guard) => {
+          assert.equal(guard.isValid(), true);
+          state.settingsVersion += 1;
+          assert.equal(guard.isValid(), false);
+          guard.assertValid();
+          storage.set('entry-1', 'must-not-write');
+        },
+      ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.equal(storage.get('entry-1'), 'original');
+
+  // 4. Transactional rollback restores storage when settings change during commit
+  const lease4 = openLease(manager, context, 'video-d', 'v1');
+  const req4 = openRequest(manager, context, lease4, 'req-rollback');
+  assert.throws(
+    () =>
+      manager.completeRequest(
+        context,
+        { leaseId: lease4.leaseId, requestId: req4.requestId },
+        {
+          prepare() {
+            return { key: 'entry-1', previous: storage.get('entry-1'), next: 'mutated' };
+          },
+          commit(_receipt, _guard, staged) {
+            storage.set(staged.key, staged.next);
+            state.settingsVersion += 1;
+            return staged;
+          },
+          rollback(_receipt, staged) {
+            storage.set(staged.key, staged.previous);
+          },
+        },
+      ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.equal(storage.get('entry-1'), 'original');
+
+  // 5. Expiry during commit triggers rollback and REQUEST_STALE
+  const lease5 = openLease(manager, context, 'video-e', 'v1');
+  const req5 = openRequest(manager, context, lease5, 'req-expiry-commit');
+  assert.throws(
+    () =>
+      manager.completeRequest(
+        context,
+        { leaseId: lease5.leaseId, requestId: req5.requestId },
+        {
+          prepare() {
+            return { key: 'entry-1', previous: storage.get('entry-1'), next: 'expired-write' };
+          },
+          commit(_receipt, _guard, staged) {
+            storage.set(staged.key, staged.next);
+            clock.set(lease5.expiresAt);
+            return staged;
+          },
+          rollback(_receipt, staged) {
+            storage.set(staged.key, staged.previous);
+          },
+        },
+      ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.equal(storage.get('entry-1'), 'original');
+
+  // 6. Re-entrant commit on the same request is rejected
+  const lease6 = openLease(manager, context, 'video-f', 'v1');
+  const req6 = openRequest(manager, context, lease6, 'req-reentrant');
+  assert.throws(
+    () =>
+      manager.completeRequest(
+        context,
+        { leaseId: lease6.leaseId, requestId: req6.requestId },
+        () =>
+          manager.completeRequest(
+            context,
+            { leaseId: lease6.leaseId, requestId: req6.requestId },
+            () => 'nested',
+          ),
+      ),
+    (error) => error.code === 'DUPLICATE_REQUEST',
+  );
+});
+
+test('async transactional commit rolls back or skips writes when invalidated before or during commit', async () => {
+  const { manager, context, state } = setup();
+  const kv = createMemoryKv({ 'cache.item': 'initial' });
+
+  // Cancelled during async prepare -> commit never runs, kv unchanged
+  const lease1 = openLease(manager, context, 'video-async-1', 'v1');
+  const req1 = openRequest(manager, context, lease1, 'req-async-1');
+  let asyncCommitRan = false;
+  await assert.rejects(
+    manager.completeRequestAsync(
+      context,
+      { leaseId: lease1.leaseId, requestId: req1.requestId },
+      {
+        async prepare() {
+          const expected = await kv.getRaw('cache.item');
+          manager.cancelRequest(context, { leaseId: lease1.leaseId, requestId: req1.requestId });
+          return { expected, next: 'stale-async' };
+        },
+        async commit(_receipt, _guard, staged) {
+          asyncCommitRan = true;
+          await kv.compareAndSet('cache.item', staged.expected, staged.next);
+        },
+      },
+    ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.equal(asyncCommitRan, false);
+  assert.equal(await kv.getRaw('cache.item'), 'initial');
+
+  // Settings change during async CAS commit -> rollback restores kv
+  const lease2 = openLease(manager, context, 'video-async-2', 'v1');
+  const req2 = openRequest(manager, context, lease2, 'req-async-2');
+  await assert.rejects(
+    manager.completeRequestAsync(
+      context,
+      { leaseId: lease2.leaseId, requestId: req2.requestId },
+      {
+        async prepare() {
+          return { expected: await kv.getRaw('cache.item'), next: 'mutated-async' };
+        },
+        async commit(_receipt, _guard, staged) {
+          const ok = await kv.compareAndSet('cache.item', staged.expected, staged.next);
+          assert.equal(ok, true);
+          state.settingsVersion += 1;
+          manager.handleSettingsCommitted(state.settingsVersion);
+          return staged;
+        },
+        async rollback(_receipt, staged) {
+          await kv.compareAndSet('cache.item', staged.next, staged.expected);
+        },
+      },
+    ),
+    (error) => error.code === 'REQUEST_STALE',
+  );
+  assert.equal(await kv.getRaw('cache.item'), 'initial');
+
+  // Valid async transactional commit succeeds
+  const lease3 = openLease(manager, context, 'video-async-3', 'v1');
+  const req3 = openRequest(manager, context, lease3, 'req-async-3');
+  const result = await manager.completeRequestAsync(
+    context,
+    { leaseId: lease3.leaseId, requestId: req3.requestId },
+    {
+      async prepare() {
+        return { expected: await kv.getRaw('cache.item'), next: 'fresh-async' };
+      },
+      async commit(_receipt, guard, staged) {
+        guard.assertValid();
+        const ok = await kv.compareAndSet('cache.item', staged.expected, staged.next);
+        assert.equal(ok, true);
+        return staged.next;
+      },
+    },
+  );
+  assert.equal(result.value, 'fresh-async');
+  assert.equal(await kv.getRaw('cache.item'), 'fresh-async');
 });

@@ -2,6 +2,9 @@ import { TrustError } from '../security/errors.mjs';
 import { isPlainObject } from '../security/validation.mjs';
 
 const LOCALHOST_NAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+const STORAGE_KEY = ['trusted', 'permissions', 'v1'].join('.');
+const VALID_DECISIONS = new Set(['granted', 'denied', 'revoked']);
+const DEFAULT_MAX_RETRIES = 8;
 
 function normalizeOrigin(input, allowInsecureLocalhost) {
   if (typeof input !== 'string' || input.length === 0 || input.length > 512) {
@@ -45,12 +48,73 @@ function normalizeOrigin(input, allowInsecureLocalhost) {
   });
 }
 
+function normalizeRemovedPattern(pattern, allowInsecureLocalhost) {
+  if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > 512) {
+    return null;
+  }
+  if (/\s/.test(pattern)) {
+    return null;
+  }
+  const candidate = pattern.endsWith('/*') ? pattern.slice(0, -2) : pattern;
+  try {
+    return normalizeOrigin(candidate, allowInsecureLocalhost);
+  } catch {
+    return null;
+  }
+}
+
+function parsePersistedStates(raw, allowInsecureLocalhost) {
+  if (raw === null || raw === undefined) {
+    return { raw: null, states: {} };
+  }
+  if (typeof raw !== 'string') {
+    return { raw, states: {} };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { raw, states: {} };
+  }
+  if (!isPlainObject(parsed) || parsed.v !== 1 || !isPlainObject(parsed.states)) {
+    return { raw, states: {} };
+  }
+  const result = {};
+  for (const [origin, entry] of Object.entries(parsed.states)) {
+    if (!isPlainObject(entry) || !VALID_DECISIONS.has(entry.decision)) {
+      continue;
+    }
+    let normalized;
+    try {
+      normalized = normalizeOrigin(origin, allowInsecureLocalhost);
+    } catch {
+      continue;
+    }
+    const reason =
+      entry.reason === null || typeof entry.reason === 'string'
+        ? entry.reason
+        : null;
+    const updatedAt =
+      Number.isSafeInteger(entry.updatedAt) && entry.updatedAt >= 0
+        ? entry.updatedAt
+        : 0;
+    result[normalized.origin] = {
+      decision: entry.decision,
+      reason,
+      updatedAt,
+    };
+  }
+  return { raw, states: result };
+}
+
 export function createHostPermissionRegistry(options = {}) {
   const {
     permissions,
+    kv = undefined,
     fixedHosts = [],
     allowInsecureLocalhost = false,
     clock = { now: () => Date.now() },
+    maxRetries = DEFAULT_MAX_RETRIES,
   } = options;
 
   if (
@@ -61,6 +125,12 @@ export function createHostPermissionRegistry(options = {}) {
   ) {
     throw new TypeError('Host permission registry requires a permissions adapter.');
   }
+  if (
+    kv !== undefined &&
+    (!kv || typeof kv.getRaw !== 'function' || typeof kv.compareAndSet !== 'function')
+  ) {
+    throw new TypeError('Host permission registry kv must be a compare-and-set KV adapter.');
+  }
   if (typeof allowInsecureLocalhost !== 'boolean') {
     throw new TypeError('allowInsecureLocalhost must be a boolean.');
   }
@@ -69,6 +139,9 @@ export function createHostPermissionRegistry(options = {}) {
   }
   if (!clock || typeof clock.now !== 'function') {
     throw new TypeError('Host permission registry requires a clock.');
+  }
+  if (!Number.isSafeInteger(maxRetries) || maxRetries <= 0) {
+    throw new RangeError('maxRetries must be a positive safe integer.');
   }
 
   const fixed = new Map();
@@ -79,6 +152,7 @@ export function createHostPermissionRegistry(options = {}) {
 
   const states = new Map();
   const queues = new Map();
+  let persistQueue = Promise.resolve();
 
   function normalize(input) {
     return normalizeOrigin(input, allowInsecureLocalhost);
@@ -106,13 +180,80 @@ export function createHostPermissionRegistry(options = {}) {
     return run;
   }
 
-  function recordState(origin, patch) {
+  function enqueuePersist(task) {
+    const run = persistQueue.then(task, task);
+    persistQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async function hydrateFromKv() {
+    if (kv === undefined) return;
+    let raw;
+    try {
+      raw = await kv.getRaw(STORAGE_KEY);
+    } catch {
+      return;
+    }
+    const persisted = parsePersistedStates(raw, allowInsecureLocalhost).states;
+    for (const [origin, entry] of Object.entries(persisted)) {
+      if (fixed.has(origin)) continue;
+      if (!states.has(origin)) {
+        states.set(origin, entry);
+      }
+    }
+  }
+
+  async function recordState(origin, patch) {
     const now = clock.now();
     const previous = states.get(origin) ?? {};
-    states.set(origin, {
+    const nextEntry = {
       ...previous,
       ...patch,
-      updatedAt: Number.isSafeInteger(now) && now >= 0 ? now : previous.updatedAt,
+      updatedAt: Number.isSafeInteger(now) && now >= 0 ? now : (previous.updatedAt ?? 0),
+    };
+    states.set(origin, nextEntry);
+    if (kv === undefined) return;
+
+    await enqueuePersist(async () => {
+      for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+        const raw = await kv.getRaw(STORAGE_KEY);
+        const current = parsePersistedStates(raw, allowInsecureLocalhost);
+        const merged = { ...current.states, [origin]: nextEntry };
+        const nextRaw = JSON.stringify({ v: 1, states: merged });
+        const committed = await kv.compareAndSet(STORAGE_KEY, current.raw, nextRaw);
+        if (committed) return;
+      }
+    });
+  }
+
+  async function recordStatesBatch(entries) {
+    if (entries.length === 0) return;
+    const now = clock.now();
+    const updated = {};
+    for (const [origin, patch] of entries) {
+      const previous = states.get(origin) ?? {};
+      const nextEntry = {
+        ...previous,
+        ...patch,
+        updatedAt: Number.isSafeInteger(now) && now >= 0 ? now : (previous.updatedAt ?? 0),
+      };
+      states.set(origin, nextEntry);
+      updated[origin] = nextEntry;
+    }
+    if (kv === undefined) return;
+
+    await enqueuePersist(async () => {
+      for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+        const raw = await kv.getRaw(STORAGE_KEY);
+        const current = parsePersistedStates(raw, allowInsecureLocalhost);
+        const merged = { ...current.states, ...updated };
+        const nextRaw = JSON.stringify({ v: 1, states: merged });
+        const committed = await kv.compareAndSet(STORAGE_KEY, current.raw, nextRaw);
+        if (committed) return;
+      }
     });
   }
 
@@ -128,6 +269,7 @@ export function createHostPermissionRegistry(options = {}) {
         reason: null,
       };
     }
+    await hydrateFromKv();
     const granted = await contains(normalized.pattern);
     const state = states.get(normalized.origin);
     let decision = 'unknown';
@@ -168,7 +310,7 @@ export function createHostPermissionRegistry(options = {}) {
 
     return enqueue(normalized.origin, async () => {
       if (await contains(normalized.pattern)) {
-        recordState(normalized.origin, { decision: 'granted', reason: null });
+        await recordState(normalized.origin, { decision: 'granted', reason: null });
         return {
           origin: normalized.origin,
           pattern: normalized.pattern,
@@ -182,7 +324,7 @@ export function createHostPermissionRegistry(options = {}) {
       try {
         allowed = Boolean(await permissions.request({ origins: [normalized.pattern] }));
       } catch {
-        recordState(normalized.origin, { decision: 'denied', reason: 'request_failed' });
+        await recordState(normalized.origin, { decision: 'denied', reason: 'request_failed' });
         return {
           origin: normalized.origin,
           pattern: normalized.pattern,
@@ -195,7 +337,7 @@ export function createHostPermissionRegistry(options = {}) {
 
       const contained = await contains(normalized.pattern);
       if (allowed && contained) {
-        recordState(normalized.origin, { decision: 'granted', reason: null });
+        await recordState(normalized.origin, { decision: 'granted', reason: null });
         return {
           origin: normalized.origin,
           pattern: normalized.pattern,
@@ -206,7 +348,7 @@ export function createHostPermissionRegistry(options = {}) {
       }
 
       const reason = allowed ? 'not_granted' : 'user_denied';
-      recordState(normalized.origin, { decision: 'denied', reason });
+      await recordState(normalized.origin, { decision: 'denied', reason });
       return {
         origin: normalized.origin,
         pattern: normalized.pattern,
@@ -230,7 +372,7 @@ export function createHostPermissionRegistry(options = {}) {
     return enqueue(normalized.origin, async () => {
       const granted = await contains(normalized.pattern);
       if (!granted) {
-        recordState(normalized.origin, { decision: 'revoked', reason: null });
+        await recordState(normalized.origin, { decision: 'revoked', reason: null });
         return {
           origin: normalized.origin,
           pattern: normalized.pattern,
@@ -250,7 +392,7 @@ export function createHostPermissionRegistry(options = {}) {
         throw new TrustError('PERMISSION_STILL_GRANTED', 'Host permission could not be revoked.');
       }
 
-      recordState(normalized.origin, { decision: 'revoked', reason: null });
+      await recordState(normalized.origin, { decision: 'revoked', reason: null });
       return {
         origin: normalized.origin,
         pattern: normalized.pattern,
@@ -289,6 +431,7 @@ export function createHostPermissionRegistry(options = {}) {
     },
     getStatus,
     async getKnownStatuses() {
+      await hydrateFromKv();
       const origins = new Set([...fixed.keys(), ...states.keys()]);
       const results = [];
       for (const origin of origins) {
@@ -304,15 +447,19 @@ export function createHostPermissionRegistry(options = {}) {
       if (!Array.isArray(patterns)) {
         throw new TypeError('Removed permission patterns must be an array.');
       }
-      let changed = 0;
-      for (const origin of states.keys()) {
-        const pattern = normalize(origin).pattern;
-        if (patterns.includes(pattern)) {
-          recordState(origin, { decision: 'revoked', reason: null });
-          changed += 1;
-        }
+      await hydrateFromKv();
+      const revokedOrigins = new Set();
+      for (const rawPattern of patterns) {
+        const normalized = normalizeRemovedPattern(rawPattern, allowInsecureLocalhost);
+        if (normalized === null || fixed.has(normalized.origin)) continue;
+        revokedOrigins.add(normalized.origin);
       }
-      return changed;
+      const entries = [...revokedOrigins].map((origin) => [
+        origin,
+        { decision: 'revoked', reason: null },
+      ]);
+      await recordStatesBatch(entries);
+      return entries.length;
     },
   });
 }

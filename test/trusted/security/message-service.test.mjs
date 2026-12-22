@@ -57,9 +57,18 @@ function setup(overrides = {}) {
     fixedHosts: ['https://api.openai.com'],
     clock,
   });
+  const secretReadCalls = [];
+  const wrappedVault = {
+    ...vault,
+    readSecret: async (providerId, context) => {
+      secretReadCalls.push(providerId);
+      return vault.readSecret(providerId, context);
+    },
+  };
   const probeCalls = [];
   const connectionTest = createConnectionTestService({
-    vault,
+    vault: wrappedVault,
+    permissions,
     clock,
     probe: async (request) => {
       probeCalls.push(request);
@@ -99,6 +108,7 @@ function setup(overrides = {}) {
     leaseManager,
     memoryPermissions,
     permissions,
+    secretReadCalls,
     probeCalls,
     translationHooks,
     service,
@@ -844,4 +854,107 @@ test('optional trusted services report UNAVAILABLE rather than partially executi
   assert.equal(base.memoryPermissions.calls.request.length, 0);
   assert.equal(base.memoryPermissions.calls.remove.length, 0);
   assert.equal(base.probeCalls.length, 0);
+});
+
+test('connection test enforces host permissions before reading secrets or probing custom baseUrl', async () => {
+  const { send, secretReadCalls, probeCalls, memoryPermissions, settingsStore, vault, leaseManager, policy, clock } = setup();
+  const customBaseUrl = 'https://custom.provider.example/v1';
+  const customOrigin = 'https://custom.provider.example';
+
+  await send(MESSAGE_TYPES.SECRETS_SET, { providerId: 'openai', value: FAKE_SECRET });
+
+  // Unapproved custom host: rejected with PERMISSION_DENIED, zero secret reads, zero probe calls
+  const unapproved = await send(MESSAGE_TYPES.CONNECTION_TEST_RUN, {
+    providerId: 'openai',
+    baseUrl: customBaseUrl,
+  });
+  assert.equal(unapproved.ok, false);
+  assert.equal(unapproved.error.code, 'PERMISSION_DENIED');
+  assert.equal(secretReadCalls.length, 0);
+  assert.equal(probeCalls.length, 0);
+
+  // Grant custom host: succeeds with 1 secret read and 1 probe call
+  const grant = await send(
+    MESSAGE_TYPES.PERMISSIONS_REQUEST,
+    { origin: customOrigin },
+    extensionSender(),
+    { userGesture: true },
+  );
+  assert.equal(grant.ok, true);
+  assert.equal(grant.value.granted, true);
+
+  const allowed = await send(MESSAGE_TYPES.CONNECTION_TEST_RUN, {
+    providerId: 'openai',
+    baseUrl: customBaseUrl,
+    model: 'custom-model',
+  });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.value.ok, true);
+  assert.equal(secretReadCalls.length, 1);
+  assert.equal(probeCalls.length, 1);
+  assert.equal(probeCalls[0].baseUrl, customBaseUrl);
+  assert.equal(probeCalls[0].secret, FAKE_SECRET);
+
+  // Revoke custom host: subsequent test fails with PERMISSION_DENIED, zero new reads/probes
+  const revoke = await send(MESSAGE_TYPES.PERMISSIONS_REVOKE, { origin: customOrigin });
+  assert.equal(revoke.ok, true);
+  assert.equal(revoke.value.revoked, true);
+
+  const revoked = await send(MESSAGE_TYPES.CONNECTION_TEST_RUN, {
+    providerId: 'openai',
+    baseUrl: customBaseUrl,
+  });
+  assert.equal(revoked.ok, false);
+  assert.equal(revoked.error.code, 'PERMISSION_DENIED');
+  assert.equal(secretReadCalls.length, 1);
+  assert.equal(probeCalls.length, 1);
+
+  // External browser revocation also blocks immediately
+  memoryPermissions.grant(`${customOrigin}/*`);
+  memoryPermissions.revoke(`${customOrigin}/*`);
+  const externallyRevoked = await send(MESSAGE_TYPES.CONNECTION_TEST_RUN, {
+    providerId: 'openai',
+    baseUrl: customBaseUrl,
+  });
+  assert.equal(externallyRevoked.ok, false);
+  assert.equal(externallyRevoked.error.code, 'PERMISSION_DENIED');
+  assert.equal(secretReadCalls.length, 1);
+  assert.equal(probeCalls.length, 1);
+
+  // Missing permissions registry on message service returns UNAVAILABLE with zero reads/probes
+  const noPermReads = [];
+  const noPermProbes = [];
+  const noPermConnectionTest = createConnectionTestService({
+    vault: {
+      ...vault,
+      readSecret: async (providerId, context) => {
+        noPermReads.push(providerId);
+        return vault.readSecret(providerId, context);
+      },
+    },
+    clock,
+    probe: async (request) => {
+      noPermProbes.push(request);
+    },
+  });
+  const noPermService = createMessageService({
+    settingsStore,
+    secretVault: vault,
+    leaseManager,
+    connectionTest: noPermConnectionTest,
+    policy,
+    clock,
+  });
+  const noPermResponse = await noPermService.handle(
+    buildEnvelope(
+      MESSAGE_TYPES.CONNECTION_TEST_RUN,
+      { providerId: 'openai', baseUrl: customBaseUrl },
+      { id: 'no-perm-1', now: clock.now() },
+    ),
+    extensionSender(),
+  );
+  assert.equal(noPermResponse.ok, false);
+  assert.equal(noPermResponse.error.code, 'UNAVAILABLE');
+  assert.equal(noPermReads.length, 0);
+  assert.equal(noPermProbes.length, 0);
 });

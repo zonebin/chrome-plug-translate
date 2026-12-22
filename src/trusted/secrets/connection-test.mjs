@@ -34,6 +34,8 @@ export function createConnectionTestService(options = {}) {
     vault,
     probe,
     clock,
+    permissions = undefined,
+    authorizeHost = undefined,
     limits: limitOverrides = {},
   } = options;
 
@@ -50,6 +52,18 @@ export function createConnectionTestService(options = {}) {
   if (!clock || typeof clock.now !== 'function') {
     throw new TypeError('Connection test service requires a clock.');
   }
+  if (
+    permissions !== undefined &&
+    (!permissions || typeof permissions.assertAuthorized !== 'function')
+  ) {
+    throw new TypeError('Permissions registry must provide assertAuthorized.');
+  }
+  if (authorizeHost !== undefined && typeof authorizeHost !== 'function') {
+    throw new TypeError('authorizeHost must be a function.');
+  }
+  const hostAuthorizer =
+    authorizeHost ??
+    (permissions !== undefined ? (origin) => permissions.assertAuthorized(origin) : undefined);
   const limits = resolveLimits(limitOverrides);
 
   return {
@@ -69,6 +83,22 @@ export function createConnectionTestService(options = {}) {
       const checkedAt = clock.now();
       if (!Number.isSafeInteger(checkedAt) || checkedAt < 0) {
         throw new TrustError('CONFIG', 'Connection test could not run.');
+      }
+
+      if (baseUrl !== undefined) {
+        if (hostAuthorizer === undefined) {
+          throw new TrustError('UNAVAILABLE', 'Host permission verification is not available.');
+        }
+        let authorized;
+        try {
+          authorized = await hostAuthorizer(baseUrl);
+        } catch (error) {
+          if (error instanceof TrustError) throw error;
+          throw new TrustError('PERMISSION_DENIED', 'Host permission has not been granted.');
+        }
+        if (authorized === false) {
+          throw new TrustError('PERMISSION_DENIED', 'Host permission has not been granted.');
+        }
       }
 
       let secret;

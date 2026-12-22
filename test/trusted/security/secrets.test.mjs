@@ -7,6 +7,8 @@ import {
 } from '../../../src/trusted/secrets/secret-vault.mjs';
 import { createConnectionTestService } from '../../../src/trusted/secrets/connection-test.mjs';
 import { createSettingsStore } from '../../../src/trusted/settings/settings-store.mjs';
+import { createMemoryPermissions } from '../../../src/trusted/permissions/memory-permissions.mjs';
+import { createHostPermissionRegistry } from '../../../src/trusted/permissions/host-permissions.mjs';
 import { TrustError } from '../../../src/trusted/security/errors.mjs';
 import { createClock } from './helpers.mjs';
 
@@ -279,4 +281,78 @@ test('compare-and-set exhaustion fails credential writes without storing partial
     providerId: 'openai',
     configured: false,
   });
+});
+
+test('connection test boundary refuses custom baseUrl without permission authorization before reading secrets or probing', async () => {
+  const { vault, clock } = setup();
+  await vault.setSecret('openai', FAKE_SECRET);
+  const readCalls = [];
+  const probeCalls = [];
+  const trackedVault = {
+    ...vault,
+    readSecret: async (providerId, context) => {
+      readCalls.push(providerId);
+      return vault.readSecret(providerId, context);
+    },
+  };
+  const customBaseUrl = 'https://custom.api.example/v1';
+
+  // No permissions registry injected -> UNAVAILABLE
+  const withoutPermissions = createConnectionTestService({
+    vault: trackedVault,
+    clock,
+    probe: async (request) => probeCalls.push(request),
+  });
+  await assert.rejects(
+    withoutPermissions.run({ providerId: 'openai', baseUrl: customBaseUrl }),
+    (error) => error instanceof TrustError && error.code === 'UNAVAILABLE',
+  );
+  assert.equal(readCalls.length, 0);
+  assert.equal(probeCalls.length, 0);
+
+  // With permissions registry: unapproved custom host -> PERMISSION_DENIED
+  const memoryPermissions = createMemoryPermissions();
+  const permissions = createHostPermissionRegistry({
+    permissions: memoryPermissions.api,
+    fixedHosts: ['https://api.openai.com'],
+    clock,
+  });
+  const withPermissions = createConnectionTestService({
+    vault: trackedVault,
+    permissions,
+    clock,
+    probe: async (request) => probeCalls.push(request),
+  });
+  await assert.rejects(
+    withPermissions.run({ providerId: 'openai', baseUrl: customBaseUrl }),
+    (error) => error instanceof TrustError && error.code === 'PERMISSION_DENIED',
+  );
+  assert.equal(readCalls.length, 0);
+  assert.equal(probeCalls.length, 0);
+
+  // Non-default port rejected before secret read or probe
+  await assert.rejects(
+    withPermissions.run({ providerId: 'openai', baseUrl: 'https://custom.api.example:8443/v1' }),
+    (error) => error instanceof TrustError && error.code === 'INVALID_ORIGIN',
+  );
+  assert.equal(readCalls.length, 0);
+  assert.equal(probeCalls.length, 0);
+
+  // Granted custom host succeeds
+  await permissions.request('https://custom.api.example', { userGesture: true });
+  const ok = await withPermissions.run({ providerId: 'openai', baseUrl: customBaseUrl });
+  assert.equal(ok.ok, true);
+  assert.equal(readCalls.length, 1);
+  assert.equal(probeCalls.length, 1);
+  assert.equal(probeCalls[0].baseUrl, customBaseUrl);
+  assert.equal(probeCalls[0].secret, FAKE_SECRET);
+
+  // Revoked custom host -> PERMISSION_DENIED, zero new secret reads or probes
+  await permissions.revoke('https://custom.api.example');
+  await assert.rejects(
+    withPermissions.run({ providerId: 'openai', baseUrl: customBaseUrl }),
+    (error) => error instanceof TrustError && error.code === 'PERMISSION_DENIED',
+  );
+  assert.equal(readCalls.length, 1);
+  assert.equal(probeCalls.length, 1);
 });

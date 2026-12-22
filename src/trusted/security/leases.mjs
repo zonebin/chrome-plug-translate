@@ -68,6 +68,305 @@ export function createLeaseManager(options = {}) {
   }
 
   const leases = new Map();
+  const inCommit = new WeakSet();
+
+  function isThenable(value) {
+    return (
+      value !== null &&
+      (typeof value === 'object' || typeof value === 'function') &&
+      typeof value.then === 'function'
+    );
+  }
+
+  function assertSyncFunction(fn, name) {
+    if (fn.constructor?.name === 'AsyncFunction') {
+      throw new TrustError('INVALID_COMMIT', `${name} must be synchronous.`);
+    }
+  }
+
+  function normalizeCommit(commitOrTx, { allowAsync }) {
+    if (typeof commitOrTx === 'function') {
+      if (!allowAsync) assertSyncFunction(commitOrTx, 'Commit callback');
+      return { prepare: undefined, commit: commitOrTx, rollback: undefined };
+    }
+    if (isPlainObject(commitOrTx) && typeof commitOrTx.commit === 'function') {
+      const { prepare, commit, rollback } = commitOrTx;
+      if (prepare !== undefined && typeof prepare !== 'function') {
+        throw new TypeError('Transactional commit prepare must be a function.');
+      }
+      if (rollback !== undefined && typeof rollback !== 'function') {
+        throw new TypeError('Transactional commit rollback must be a function.');
+      }
+      if (!allowAsync) {
+        if (prepare !== undefined) assertSyncFunction(prepare, 'Commit prepare callback');
+        assertSyncFunction(commit, 'Commit callback');
+        if (rollback !== undefined) assertSyncFunction(rollback, 'Commit rollback callback');
+      }
+      return { prepare, commit, rollback };
+    }
+    throw new TypeError('commitResult must be a function or transactional commit object.');
+  }
+
+  function evaluateCommitValidity(lease, record) {
+    let currentNow;
+    try {
+      currentNow = now();
+    } catch {
+      return { valid: false, reason: 'CLOCK_INVALID' };
+    }
+    if (leases.get(lease.leaseId) !== lease) {
+      return { valid: false, reason: 'LEASE_CLOSED' };
+    }
+    if (currentNow >= lease.expiresAt) {
+      removeLease(lease, 'LEASE_EXPIRED');
+      return { valid: false, reason: 'LEASE_EXPIRED' };
+    }
+    if (lease.state !== 'active') {
+      return { valid: false, reason: 'LEASE_STALE' };
+    }
+    let version;
+    try {
+      version = currentSettingsVersion();
+    } catch {
+      return { valid: false, reason: 'SETTINGS_VERSION_INVALID' };
+    }
+    if (lease.settingsVersion !== version) {
+      lease.state = 'stale';
+      abortActiveRequests(lease, 'SETTINGS_CHANGED');
+      return { valid: false, reason: 'SETTINGS_CHANGED' };
+    }
+    if (record.controller.signal.aborted || record.state !== 'active') {
+      return { valid: false, reason: record.abortReason ?? 'REQUEST_STALE' };
+    }
+    return { valid: true, reason: null };
+  }
+
+  function prepareCompletion(context, payload, commitOrTx, { allowAsync }) {
+    assertSiteContext(context);
+    assertPlainObject(payload, 'completion payload');
+    const requestId = assertRequestId(payload.requestId);
+    const leaseId = assertLeaseId(payload.leaseId);
+    const tx = normalizeCommit(commitOrTx, { allowAsync });
+
+    const lease = assertLeaseFresh(findLeaseForSender(context, leaseId));
+    const record = lease.requests.get(requestId);
+    if (record === undefined) {
+      throw new TrustError('REQUEST_NOT_FOUND', 'Translation request was not found.');
+    }
+    if (inCommit.has(record)) {
+      throw new TrustError('DUPLICATE_REQUEST', 'Translation result commit is already in progress.');
+    }
+    if (record.state === 'cancelled' || record.state === 'aborted' || record.controller.signal.aborted) {
+      throw new TrustError('REQUEST_ABORTED', 'Translation request was cancelled or superseded.');
+    }
+    if (record.state === 'completed') {
+      throw new TrustError('DUPLICATE_REQUEST', 'Translation result was already committed.');
+    }
+    if (record.state !== 'active') {
+      throw new TrustError('REQUEST_STALE', 'Translation request is no longer active.');
+    }
+
+    const receipt = Object.freeze({
+      leaseId: lease.leaseId,
+      requestId,
+      contentId: lease.contentId,
+      contentVersion: lease.contentVersion,
+      settingsVersion: lease.settingsVersion,
+      generation: record.generation,
+    });
+
+    const guard = Object.freeze({
+      receipt,
+      signal: record.controller.signal,
+      isValid() {
+        return evaluateCommitValidity(lease, record).valid;
+      },
+      assertValid() {
+        const status = evaluateCommitValidity(lease, record);
+        if (!status.valid) {
+          throw new TrustError(
+            'REQUEST_STALE',
+            'Translation result became stale before commit.',
+          );
+        }
+      },
+    });
+
+    return { lease, record, receipt, guard, tx };
+  }
+
+  function markStaleAfterCommit(record, reason) {
+    if (record.state === 'active') {
+      record.state = 'aborted';
+      record.abortReason = reason ?? 'STALE_AFTER_COMMIT';
+    }
+  }
+
+  function completeRequest(context, payload, commitResult) {
+    const { lease, record, receipt, guard, tx } = prepareCompletion(
+      context,
+      payload,
+      commitResult,
+      { allowAsync: false },
+    );
+
+    inCommit.add(record);
+    try {
+      let prepared;
+      if (tx.prepare !== undefined) {
+        try {
+          prepared = tx.prepare(receipt, guard);
+        } catch (error) {
+          if (record.state === 'active') record.state = 'failed';
+          throw error;
+        }
+        if (isThenable(prepared)) {
+          if (record.state === 'active') record.state = 'failed';
+          throw new TrustError('INVALID_COMMIT', 'Commit prepare callback must be synchronous.');
+        }
+        const preStatus = evaluateCommitValidity(lease, record);
+        if (!preStatus.valid) {
+          markStaleAfterCommit(record, 'STALE_BEFORE_COMMIT');
+          if (tx.rollback !== undefined) {
+            try {
+              tx.rollback(receipt, undefined, { phase: 'prepare', prepared });
+            } catch {
+              // Best-effort rollback; stale error below is authoritative.
+            }
+          }
+          throw new TrustError('REQUEST_STALE', 'Translation result became stale before commit.');
+        }
+      }
+
+      const preCommitStatus = evaluateCommitValidity(lease, record);
+      if (!preCommitStatus.valid) {
+        markStaleAfterCommit(record, 'STALE_BEFORE_COMMIT');
+        throw new TrustError('REQUEST_STALE', 'Translation result became stale before commit.');
+      }
+
+      let value;
+      try {
+        value = tx.commit(receipt, guard, prepared);
+      } catch (error) {
+        const postErrorStatus = evaluateCommitValidity(lease, record);
+        if (!postErrorStatus.valid) {
+          markStaleAfterCommit(record, 'STALE_AFTER_COMMIT');
+          if (tx.rollback !== undefined) {
+            try {
+              tx.rollback(receipt, undefined, { phase: 'commit', prepared });
+            } catch {
+              // Best-effort rollback; original error is preserved below.
+            }
+          }
+        } else if (record.state === 'active') {
+          record.state = 'failed';
+        }
+        throw error;
+      }
+      if (isThenable(value)) {
+        if (record.state === 'active') record.state = 'failed';
+        throw new TrustError('INVALID_COMMIT', 'Commit callback must be synchronous.');
+      }
+
+      const postStatus = evaluateCommitValidity(lease, record);
+      if (!postStatus.valid) {
+        markStaleAfterCommit(record, 'STALE_AFTER_COMMIT');
+        if (tx.rollback !== undefined) {
+          try {
+            tx.rollback(receipt, value, { phase: 'commit', prepared });
+          } catch {
+            // Best-effort rollback; stale error below is authoritative.
+          }
+        }
+        throw new TrustError('REQUEST_STALE', 'Translation result became stale during commit.');
+      }
+
+      record.state = 'completed';
+      record.completedAt = now();
+      return { receipt, value };
+    } finally {
+      inCommit.delete(record);
+    }
+  }
+
+  async function completeRequestAsync(context, payload, commitResult) {
+    const { lease, record, receipt, guard, tx } = prepareCompletion(
+      context,
+      payload,
+      commitResult,
+      { allowAsync: true },
+    );
+
+    inCommit.add(record);
+    try {
+      let prepared;
+      if (tx.prepare !== undefined) {
+        try {
+          prepared = await tx.prepare(receipt, guard);
+        } catch (error) {
+          if (record.state === 'active') record.state = 'failed';
+          throw error;
+        }
+        const preStatus = evaluateCommitValidity(lease, record);
+        if (!preStatus.valid) {
+          markStaleAfterCommit(record, 'STALE_BEFORE_COMMIT');
+          if (tx.rollback !== undefined) {
+            try {
+              await tx.rollback(receipt, undefined, { phase: 'prepare', prepared });
+            } catch {
+              // Best-effort rollback; stale error below is authoritative.
+            }
+          }
+          throw new TrustError('REQUEST_STALE', 'Translation result became stale before commit.');
+        }
+      }
+
+      const preCommitStatus = evaluateCommitValidity(lease, record);
+      if (!preCommitStatus.valid) {
+        markStaleAfterCommit(record, 'STALE_BEFORE_COMMIT');
+        throw new TrustError('REQUEST_STALE', 'Translation result became stale before commit.');
+      }
+
+      let value;
+      try {
+        value = await tx.commit(receipt, guard, prepared);
+      } catch (error) {
+        const postErrorStatus = evaluateCommitValidity(lease, record);
+        if (!postErrorStatus.valid) {
+          markStaleAfterCommit(record, 'STALE_AFTER_COMMIT');
+          if (tx.rollback !== undefined) {
+            try {
+              await tx.rollback(receipt, undefined, { phase: 'commit', prepared });
+            } catch {
+              // Best-effort rollback; original error is preserved below.
+            }
+          }
+        } else if (record.state === 'active') {
+          record.state = 'failed';
+        }
+        throw error;
+      }
+
+      const postStatus = evaluateCommitValidity(lease, record);
+      if (!postStatus.valid) {
+        markStaleAfterCommit(record, 'STALE_AFTER_COMMIT');
+        if (tx.rollback !== undefined) {
+          try {
+            await tx.rollback(receipt, value, { phase: 'commit', prepared });
+          } catch {
+            // Best-effort rollback; stale error below is authoritative.
+          }
+        }
+        throw new TrustError('REQUEST_STALE', 'Translation result became stale during commit.');
+      }
+
+      record.state = 'completed';
+      record.completedAt = now();
+      return { receipt, value };
+    } finally {
+      inCommit.delete(record);
+    }
+  }
 
   function now() {
     const value = clock.now();
@@ -338,69 +637,6 @@ export function createLeaseManager(options = {}) {
     return { failed: true };
   }
 
-  function completeRequest(context, payload, commitResult) {
-    assertSiteContext(context);
-    assertPlainObject(payload, 'completion payload');
-    const requestId = assertRequestId(payload.requestId);
-    const leaseId = assertLeaseId(payload.leaseId);
-    if (typeof commitResult !== 'function') {
-      throw new TypeError('commitResult must be a function.');
-    }
-    if (commitResult.constructor?.name === 'AsyncFunction') {
-      throw new TrustError('INVALID_COMMIT', 'Commit callback must be synchronous.');
-    }
-
-    const lease = assertLeaseFresh(findLeaseForSender(context, leaseId));
-    const record = lease.requests.get(requestId);
-    if (record === undefined) {
-      throw new TrustError('REQUEST_NOT_FOUND', 'Translation request was not found.');
-    }
-    if (record.state === 'cancelled' || record.state === 'aborted' || record.controller.signal.aborted) {
-      throw new TrustError('REQUEST_ABORTED', 'Translation request was cancelled or superseded.');
-    }
-    if (record.state === 'completed') {
-      throw new TrustError('DUPLICATE_REQUEST', 'Translation result was already committed.');
-    }
-    if (record.state !== 'active') {
-      throw new TrustError('REQUEST_STALE', 'Translation request is no longer active.');
-    }
-
-    const receipt = Object.freeze({
-      leaseId: lease.leaseId,
-      requestId,
-      contentId: lease.contentId,
-      contentVersion: lease.contentVersion,
-      settingsVersion: lease.settingsVersion,
-      generation: record.generation,
-    });
-
-    let value;
-    try {
-      value = commitResult(receipt);
-    } catch (error) {
-      record.state = 'failed';
-      throw error;
-    }
-    if (value !== null && typeof value === 'object' && typeof value.then === 'function') {
-      record.state = 'failed';
-      throw new TrustError('INVALID_COMMIT', 'Commit callback must be synchronous.');
-    }
-    if (
-      leases.get(lease.leaseId) !== lease ||
-      lease.state !== 'active' ||
-      lease.settingsVersion !== currentSettingsVersion() ||
-      record.controller.signal.aborted
-    ) {
-      record.state = 'aborted';
-      record.abortReason = 'STALE_AFTER_COMMIT';
-      throw new TrustError('REQUEST_STALE', 'Translation result became stale during commit.');
-    }
-
-    record.state = 'completed';
-    record.completedAt = now();
-    return { receipt, value };
-  }
-
   function handleSettingsCommitted(version) {
     if (!Number.isSafeInteger(version) || version < 0) {
       throw new TypeError('Settings version must be a non-negative integer.');
@@ -444,6 +680,7 @@ export function createLeaseManager(options = {}) {
     cancelRequest,
     failRequest,
     completeRequest,
+    completeRequestAsync,
     handleSettingsCommitted,
     handlePageHidden(context) {
       assertSiteContext(context);
