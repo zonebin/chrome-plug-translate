@@ -24,9 +24,11 @@
   let lastActiveKey = null;
   let bridgeInjected = false;
   let failedKeys = new Set();
+  let retryMeta = new Map(); // key -> { attempts, nextAt }
   let cooldownUntil = 0;
   let translationGen = 0;
-  const MAX_INFLIGHT_TRANSLATIONS = 3;
+  const MAX_INFLIGHT_TRANSLATIONS = 4;
+  const MAX_SENTENCE_RETRIES = 3;
   let acquiring = false;
   let lastTranslateError = '';
 
@@ -1175,12 +1177,14 @@
       translationGen += 1;
       transCache.clear();
       failedKeys.clear();
+      retryMeta.clear();
       cooldownUntil = 0;
       if (currentVideoId) loadCacheFor(currentVideoId);
     }
     mode = safe.mode || 'off';
     enabled = mode !== 'off' && safe.enabled !== false;
     failedKeys.clear();
+    retryMeta.clear();
     cooldownUntil = 0;
     if (enabled) {
       if (isVideoPage()) {
@@ -1495,6 +1499,12 @@
       container.appendChild(item);
       itemEls.push(item);
     }
+    if (enabled && !document.hidden) {
+      requestAnimationFrame(() => {
+        refreshVisibleTranslations();
+        scheduleTranslations();
+      });
+    }
   }
 
   function formatTime(sec) {
@@ -1658,26 +1668,53 @@
   function getVisibleSentenceRange(lookahead = 5) {
     const scrollBox = (mode === 'learning') ? learnListEl : listEl;
     if (!scrollBox || !itemEls || !itemEls.length) return null;
-    const viewTop = scrollBox.scrollTop;
-    const viewBottom = viewTop + scrollBox.clientHeight;
-    if (viewBottom <= viewTop) return null;
-    const boxTop = scrollBox.offsetTop;
+    const boxRect = scrollBox.getBoundingClientRect();
+    if (!boxRect || boxRect.height <= 0) return null;
+
+    // itemEls 按正常文档流排列，纵坐标单调递增，二分查找首个/末个与可视区相交的条目。
+    let lo = 0;
+    let hi = itemEls.length - 1;
     let start = -1;
-    let end = -1;
-    for (let i = 0; i < itemEls.length; i++) {
-      const el = itemEls[i];
-      if (!el) continue;
-      const top = el.offsetTop - boxTop;
-      const bottom = top + el.offsetHeight;
-      if (bottom < viewTop) continue;
-      if (top > viewBottom) break;
-      if (start < 0) start = i;
-      end = i;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const el = itemEls[mid];
+      if (!el) {
+        lo = mid + 1;
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.bottom > boxRect.top) {
+        start = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
     }
     if (start < 0) return null;
+
+    lo = start;
+    hi = itemEls.length - 1;
+    let end = start - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const el = itemEls[mid];
+      if (!el) {
+        hi = mid - 1;
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.top < boxRect.bottom) {
+        end = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (end < start) return null;
+
     return {
-      start: Math.max(0, start),
-      end: Math.min(itemEls.length - 1, end + lookahead)
+      start,
+      end: Math.min(itemEls.length - 1, end + Math.max(0, lookahead | 0))
     };
   }
 
@@ -1721,20 +1758,51 @@
     return ans;
   }
 
+  function canScheduleKey(key, now) {
+    if (transCache.has(key) || translating.has(key) || failedKeys.has(key)) return false;
+    const meta = retryMeta.get(key);
+    if (!meta) return true;
+    return now >= meta.nextAt;
+  }
+
   function scheduleTranslations() {
     if (!sentences.length || !enabled || document.hidden) return;
-    if (Date.now() < cooldownUntil) return;
+    const now = Date.now();
+    if (now < cooldownUntil) return;
     if (translating.size >= MAX_INFLIGHT_TRANSLATIONS) return;
     const t = currentTime();
     const idx = t >= 0 ? findActive(t) : 0;
-    const visibleRange = getVisibleSentenceRange(5);
+    const visibleRange = getVisibleSentenceRange(6);
     const candidates = pickTranslationCandidateIndices(idx, visibleRange, sentences.length);
     for (const i of candidates) {
       if (translating.size >= MAX_INFLIGHT_TRANSLATIONS) break;
       const s = sentences[i];
-      if (!s || transCache.has(s.key) || translating.has(s.key) || failedKeys.has(s.key)) continue;
+      if (!s || !canScheduleKey(s.key, now)) continue;
       translateSentence(s, i);
     }
+  }
+
+  function recordTranslationFailure(key, respOrError) {
+    const errText = typeof respOrError === 'string'
+      ? respOrError
+      : (respOrError && respOrError.error) || '翻译失败';
+    const category = respOrError && respOrError.category;
+    const isAuthOrConfig = category === 'authentication' || category === 'configuration';
+    const isPermanent = isAuthOrConfig || category === 'non-retryable' || category === 'invalid-response';
+    const prev = retryMeta.get(key) || { attempts: 0, nextAt: 0 };
+    const nextAttempts = prev.attempts + 1;
+    if (isPermanent || nextAttempts >= MAX_SENTENCE_RETRIES) {
+      failedKeys.add(key);
+      retryMeta.delete(key);
+    } else {
+      const backoffMs = Math.min(8000, 2000 * Math.pow(2, prev.attempts));
+      retryMeta.set(key, { attempts: nextAttempts, nextAt: Date.now() + backoffMs });
+    }
+    if (category === 'rate-limited' || isAuthOrConfig) {
+      cooldownUntil = Date.now() + 8000;
+    }
+    lastTranslateError = errText;
+    updatePanelTitle();
   }
 
   async function translateSentence(s, idx) {
@@ -1745,6 +1813,8 @@
       const resp = await chrome.runtime.sendMessage({ type: 'TRANSLATE', text: s.text });
       if (myGen !== translationGen) return;
       if (resp && resp.ok && resp.translated) {
+        retryMeta.delete(s.key);
+        failedKeys.delete(s.key);
         transCache.set(s.key, resp.translated);
         persistCache(s.key, resp.translated);
         // 若正是底部字幕当前显示句，实时填充译文
@@ -1754,21 +1824,18 @@
         }
         lastTranslateError = '';
       } else {
-        failedKeys.add(s.key);
-        cooldownUntil = Date.now() + 8000;
-        lastTranslateError = (resp && resp.error) || '翻译失败';
-        updatePanelTitle();
+        recordTranslationFailure(s.key, resp);
       }
     } catch (e) {
       if (myGen !== translationGen) return;
-      failedKeys.add(s.key);
-      cooldownUntil = Date.now() + 8000;
-      lastTranslateError = String(e && e.message || e);
-      updatePanelTitle();
+      recordTranslationFailure(s.key, String(e && e.message || e));
     } finally {
       translating.delete(s.key);
       if (myGen === translationGen && typeof idx === 'number') {
         updateItemTranslation(idx);
+      }
+      if (myGen === translationGen && enabled && !document.hidden) {
+        setTimeout(() => scheduleTranslations(), 0);
       }
     }
   }
@@ -1782,14 +1849,21 @@
     return `${videoId}:${src}:${lang}:${prov}:${model}:`;
   }
 
+  let cacheLoadGen = 0;
+
   async function loadCacheFor(videoId) {
+    const myGen = ++cacheLoadGen;
+    const prefix = cachePrefix(videoId);
     try {
       const data = await chrome.storage.local.get('transcache');
+      if (myGen !== cacheLoadGen || videoId !== currentVideoId) return;
       const cache = data.transcache || {};
-      const prefix = cachePrefix(videoId);
       transCache.clear();
       for (const k in cache) {
         if (k.indexOf(prefix) === 0) transCache.set(k, cache[k]);
+      }
+      if (sentences.length && itemEls && itemEls.length) {
+        refreshVisibleTranslations();
       }
     } catch (e) { /* ignore */ }
   }
@@ -1860,6 +1934,7 @@
     refreshStageMeta();
     lastHtml = null;
     failedKeys.clear();
+    retryMeta.clear();
     cooldownUntil = 0;
     const myGen = acquireGen;
     await loadCacheFor(id);

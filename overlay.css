@@ -385,6 +385,10 @@ html.dsh-stage-active #movie_player .ytp-share-button {
 #dsh-sub-overlay .dsh-translation.pending {
   color: rgba(255, 255, 255, 0.28);
 }
+#dsh-sub-overlay .dsh-translation.error,
+.dsh-learn-item .dsh-translation.error {
+  color: #ff9f9f;
+}
 #dsh-sub-overlay .dsh-item.played .dsh-original,
 #dsh-sub-overlay .dsh-item.played .dsh-translation {
   color: rgba(255, 255, 255, 0.5);
