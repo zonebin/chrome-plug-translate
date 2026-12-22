@@ -3,3 +3,8 @@ ext-tab.png
 shot.png
 yt-check.png
 yt-check2.png
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
