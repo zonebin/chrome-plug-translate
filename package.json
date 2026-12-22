@@ -1,0 +1,32 @@
+{
+  "name": "chrome-plug-translate",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.19.1",
+  "engines": {
+    "node": "24.14.0",
+    "npm": "11.19.1"
+  },
+  "scripts": {
+    "build": "node tooling/build.mjs",
+    "build:check": "node tooling/check-build-determinism.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint eslint.config.mjs tooling src/contracts test/support",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:regression": "node tooling/extension-regression.mjs",
+    "verify": "npm run build:check && npm run typecheck && npm run lint && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vitest": "5.1.2"
+  }
+}
