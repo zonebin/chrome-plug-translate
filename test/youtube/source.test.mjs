@@ -251,6 +251,24 @@ test('batch gate enforces identity, sequence, finality, and cumulative budgets',
     tooManyBatches.accept(batch({ sequence: 1, final: true })).error.code,
     'too-many-batches'
   );
+
+  const sessionBytesGate = newGate({
+    maxBatchItems: 2,
+    maxBatchBytes: 256,
+    maxSessionItems: 4,
+    maxSessionBytes: 100
+  });
+  assert.equal(
+    sessionBytesGate.accept(batch({ items: [cue(0, 1, 'a'.repeat(40))] })).ok,
+    true
+  );
+  const overBytes = sessionBytesGate.accept(batch({
+    sequence: 1,
+    final: true,
+    items: [cue(1, 2, 'b'.repeat(20))]
+  }));
+  assert.equal(overBytes.ok, false);
+  assert.equal(overBytes.error.code, 'session-bytes-exceeded');
 });
 
 test('fake source yields bounded batches with request identity and honors cancellation', async () => {

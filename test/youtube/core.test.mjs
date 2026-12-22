@@ -535,6 +535,130 @@ test('session translation storage is byte-bounded and evicts older ready entries
   assert.equal(harness.core.getTranslation(keys[2]).status, 'ready');
 });
 
+test('touching an older ready translation protects it from the next LRU eviction', async () => {
+  const harness = createHarness({
+    policy: createTestPolicy({
+      limits: { maxSessionTranslationBytes: 230 },
+      scheduling: { lookaheadSentences: 3 }
+    })
+  });
+  await harness.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 1, 'one'),
+    cue(2, 3, 'two'),
+    cue(4, 5, 'three')
+  ]));
+  harness.drainEvents();
+  harness.core.reportPlayback({ currentTime: 0, paused: false });
+  const requests = harness.commands('translation-request');
+  harness.drainEvents();
+
+  for (const request of requests.slice(0, 2)) {
+    assert.equal(
+      (await acceptCommand(harness.core, request, 'x'.repeat(60))).ok,
+      true
+    );
+  }
+  const firstKey = requests[0].payload.key;
+  assert.equal(harness.core.getTranslation(firstKey).status, 'ready');
+  assert.equal(
+    (await acceptCommand(harness.core, requests[2], 'x'.repeat(60))).ok,
+    true
+  );
+
+  assert.equal(harness.core.getTranslation(firstKey).status, 'ready');
+  assert.equal(harness.core.getTranslation(requests[1].payload.key).status, 'missing');
+  assert.equal(harness.core.getTranslation(requests[2].payload.key).status, 'ready');
+});
+
+test('unsubscribe stops further state and command delivery without affecting other subscribers', async () => {
+  const harness = createHarness();
+  const observerEvents = [];
+  const unsubscribe = harness.core.subscribe((event) => observerEvents.push(event));
+  unsubscribe();
+
+  await harness.core.loadFromSource(sourceFor('video-a', 'content-1', [cue(0, 1, 'Hello')]));
+  assert.equal(observerEvents.length, 0);
+  assert.ok(harness.events.length > 0);
+  harness.drainEvents();
+
+  harness.core.reportPlayback({ currentTime: 0, paused: false });
+  assert.equal(observerEvents.length, 0);
+  assert.equal(harness.commands('translation-request').length, 1);
+});
+
+test('concurrent reloads cancel the older source and only the newest request can commit', async () => {
+  const harness = createHarness();
+  let releaseFirst;
+  const gate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const firstSource = {
+    async *load() {
+      await gate;
+      yield {
+        protocolVersion: 1,
+        requestId: 'late-first-request',
+        contentId: 'video-a',
+        contentVersion: 'content-1',
+        sequence: 0,
+        final: true,
+        items: [cue(0, 1, 'stale content')]
+      };
+    }
+  };
+  const secondSource = {
+    async *load(request) {
+      yield {
+        protocolVersion: 1,
+        requestId: request.requestId,
+        contentId: request.contentId,
+        contentVersion: request.contentVersion,
+        sequence: 0,
+        final: true,
+        items: [cue(0, 1, 'fresh content')]
+      };
+    }
+  };
+
+  const firstLoad = harness.core.loadFromSource(firstSource);
+  await flushTasks();
+  const secondLoad = harness.core.loadFromSource(secondSource);
+  const secondResult = await secondLoad;
+  releaseFirst();
+  const firstResult = await firstLoad;
+
+  assert.equal(firstResult.reason, 'canceled');
+  assert.equal(secondResult.ok, true);
+  assert.equal(harness.core.getSentence(0).text, 'fresh content');
+  assert.equal(harness.core.getState().status, 'ready');
+});
+
+test('a source stream that ends without a final batch fails closed and restores native captions', async () => {
+  const harness = createHarness();
+  const truncated = {
+    async *load(request) {
+      yield {
+        protocolVersion: 1,
+        requestId: request.requestId,
+        contentId: request.contentId,
+        contentVersion: request.contentVersion,
+        sequence: 0,
+        final: false,
+        items: [cue(0, 1, 'partial')]
+      };
+    }
+  };
+  const result = await harness.core.loadFromSource(truncated);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'incomplete-source');
+  const state = harness.core.getState();
+  assert.equal(state.status, 'failed');
+  assert.equal(state.statusDetail, 'incomplete-source');
+  assert.equal(state.sentenceCount, 0);
+  assert.equal(state.suppressNativeCaptions, false);
+  assert.equal(harness.core.getDocument(), null);
+});
+
 test('oversized source sessions and oversized translations fail closed without retaining data', async () => {
   const sourceHarness = createHarness({
     policy: createTestPolicy({
