@@ -824,3 +824,162 @@ test('empty subtitle sources never suppress native captions or expose stale stat
   assert.equal(harness.core.getState().suppressNativeCaptions, false);
   assert.equal(harness.core.reportPlayback({ currentTime: 3, paused: false }).effects.length, 0);
 });
+
+test('core rejects non-monotonic word timings during source load', async () => {
+  const harness = createHarness({ mode: 'learning' });
+  const result = await harness.core.loadFromSource(sourceFor('video-a', 'content-1', [{
+    start: 0,
+    end: 3,
+    text: 'first second',
+    words: [
+      { text: 'first', start: 2, end: 3 },
+      { text: 'second', start: 0, end: 1 }
+    ]
+  }]));
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'invalid-words');
+  assert.equal(harness.core.getDocument(), null);
+  harness.core.reportPlayback({ currentTime: 0.5, paused: false });
+  assert.equal(harness.core.getState().activeWordIndex, null);
+  harness.core.reportPlayback({ currentTime: 1.5, paused: false });
+  assert.equal(harness.core.getState().activeWordIndex, null);
+});
+
+test('setAutoPause(true) while paused inside the latch window suppresses immediate pause on resume', async () => {
+  const harness = createHarness();
+  await harness.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 2, 'First.'),
+    cue(2, 4, 'Second.')
+  ]));
+  harness.drainEvents();
+
+  harness.core.reportPlayback({ currentTime: 1.85, paused: true });
+  harness.core.setAutoPause(true);
+  harness.drainEvents();
+
+  const resumeNearEnd = harness.core.reportPlayback({ currentTime: 1.98, paused: false });
+  assert.deepEqual(resumeNearEnd.effects, []);
+  const crossIntoSecond = harness.core.reportPlayback({ currentTime: 2.05, paused: false });
+  assert.deepEqual(crossIntoSecond.effects, []);
+  const secondEnd = harness.core.reportPlayback({ currentTime: 3.98, paused: false });
+  assert.deepEqual(secondEnd.effects.map((effect) => effect.name), ['media-pause']);
+
+  // Outside the default 0.2s latch window, resuming still pauses at sentence end.
+  const outsideHarness = createHarness();
+  await outsideHarness.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 2, 'First.')
+  ]));
+  outsideHarness.core.reportPlayback({ currentTime: 1.7, paused: true });
+  outsideHarness.core.setAutoPause(true);
+  const pausedAtEnd = outsideHarness.core.reportPlayback({ currentTime: 1.98, paused: false });
+  assert.deepEqual(pausedAtEnd.effects.map((effect) => effect.name), ['media-pause']);
+
+  // Custom latch window policy option overrides the default 0.2s window.
+  const customHarness = createHarness({
+    policy: createTestPolicy({
+      playback: { autoPause: { enableLatchOffsetSeconds: 0.5 } }
+    })
+  });
+  await customHarness.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 2, 'First.')
+  ]));
+  customHarness.core.reportPlayback({ currentTime: 1.6, paused: true });
+  customHarness.core.setAutoPause(true);
+  assert.deepEqual(
+    customHarness.core.reportPlayback({ currentTime: 1.98, paused: false }).effects,
+    []
+  );
+
+  // Synthetic initial paused state before any playback report does not latch a short cue.
+  const freshHarness = createHarness();
+  await freshHarness.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 0.15, 'Short.')
+  ]));
+  freshHarness.core.setAutoPause(true);
+  assert.deepEqual(
+    freshHarness.core.reportPlayback({ currentTime: 0.14, paused: false }).effects
+      .map((effect) => effect.name),
+    ['media-pause']
+  );
+});
+
+test('setRepeat(true) preserves pending intent before document load and resolves on load and switch', async () => {
+  const beforeLoad = createHarness();
+  const enabled = beforeLoad.core.setRepeat(true);
+  assert.equal(enabled.ok, true);
+  assert.equal(beforeLoad.core.getState().repeatEnabled, true);
+  assert.equal(beforeLoad.core.getState().repeatIndex, null);
+  beforeLoad.drainEvents();
+
+  await beforeLoad.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 2, 'First.'),
+    cue(2, 4, 'Second.')
+  ]));
+  const loadEvents = beforeLoad.drainEvents();
+  assert.equal(beforeLoad.core.getState().repeatEnabled, true);
+  assert.equal(beforeLoad.core.getState().repeatIndex, 0);
+  assert.equal(beforeLoad.commands('media-play', loadEvents).length, 0);
+
+  const looped = beforeLoad.core.reportPlayback({ currentTime: 1.98, paused: false });
+  assert.deepEqual(looped.effects.map((effect) => effect.name), ['media-seek']);
+  assert.equal(looped.effects[0].time, 0);
+  beforeLoad.drainEvents();
+
+  // Content switch keeps repeat enabled and re-resolves target sentence on the next document.
+  beforeLoad.core.switchContent({ contentId: 'video-b', contentVersion: 'content-2' });
+  assert.equal(beforeLoad.core.getState().repeatEnabled, true);
+  assert.equal(beforeLoad.core.getState().repeatIndex, null);
+  await beforeLoad.core.loadFromSource(sourceFor('video-b', 'content-2', [
+    cue(5, 7, 'Video B first.')
+  ]));
+  assert.equal(beforeLoad.core.getState().repeatEnabled, true);
+  assert.equal(beforeLoad.core.getState().repeatIndex, 0);
+  const switchEvents = beforeLoad.drainEvents();
+  assert.deepEqual(
+    beforeLoad.commands('media-seek', switchEvents).map((event) => event.payload.time),
+    [5]
+  );
+  assert.equal(beforeLoad.commands('media-play', switchEvents).length, 1);
+
+  // Pending explicit index before load seeks to that sentence once loaded.
+  const explicitBeforeLoad = createHarness();
+  explicitBeforeLoad.core.setRepeat(true, 1);
+  assert.equal(explicitBeforeLoad.core.getState().repeatEnabled, true);
+  assert.equal(explicitBeforeLoad.core.getState().repeatIndex, 1);
+  explicitBeforeLoad.drainEvents();
+  await explicitBeforeLoad.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 2, 'First.'),
+    cue(2, 4, 'Second.')
+  ]));
+  const explicitEvents = explicitBeforeLoad.drainEvents();
+  assert.equal(explicitBeforeLoad.core.getState().repeatEnabled, true);
+  assert.equal(explicitBeforeLoad.core.getState().repeatIndex, 1);
+  assert.deepEqual(
+    explicitBeforeLoad.commands('media-seek', explicitEvents).map((event) => event.payload.time),
+    [2]
+  );
+  assert.equal(explicitBeforeLoad.commands('media-play', explicitEvents).length, 1);
+
+  // After load, setRepeat(true) targets active sentence immediately and emits seek/play when paused.
+  const afterLoad = createHarness();
+  await afterLoad.core.loadFromSource(sourceFor('video-a', 'content-1', [
+    cue(0, 2, 'First.'),
+    cue(2, 4, 'Second.')
+  ]));
+  afterLoad.core.reportPlayback({ currentTime: 2.5, paused: true });
+  afterLoad.drainEvents();
+  afterLoad.core.setRepeat(true);
+  const afterEvents = afterLoad.drainEvents();
+  assert.equal(afterLoad.core.getState().repeatEnabled, true);
+  assert.equal(afterLoad.core.getState().repeatIndex, 1);
+  assert.deepEqual(
+    afterLoad.commands('media-seek', afterEvents).map((event) => event.payload.time),
+    [2]
+  );
+  assert.equal(afterLoad.commands('media-play', afterEvents).length, 1);
+
+  // Explicit out-of-range index on an already-loaded document still resets repeat.
+  afterLoad.core.setRepeat(true, 99);
+  assert.equal(afterLoad.core.getState().repeatEnabled, false);
+  assert.equal(afterLoad.core.getState().repeatIndex, null);
+});

@@ -175,3 +175,80 @@ test('long-video lookup stays bounded and selects the current sentence by binary
   assert.equal(findActiveSentence(built.document.sentences, 4998.5), 2499);
   assert.equal(findActiveSentence(built.document.sentences, 9998), 4999);
 });
+
+test('document rejects non-monotonic word timings and findWordState handles direct out-of-order input', () => {
+  const policy = createTestPolicy();
+  const rejected = buildSubtitleDocument({
+    contentId: 'video-a',
+    contentVersion: 'v1',
+    policy,
+    cues: [{
+      start: 0,
+      end: 3,
+      text: 'first second',
+      words: [
+        { text: 'first', start: 2, end: 3 },
+        { text: 'second', start: 0, end: 1 }
+      ]
+    }]
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error.code, 'invalid-words');
+
+  const decreasingEnd = buildSubtitleDocument({
+    contentId: 'video-a',
+    contentVersion: 'v1',
+    policy,
+    cues: [{
+      start: 0,
+      end: 3,
+      text: 'first second',
+      words: [
+        { text: 'first', start: 0, end: 3 },
+        { text: 'second', start: 1, end: 2 }
+      ]
+    }]
+  });
+  assert.equal(decreasingEnd.ok, false);
+  assert.equal(decreasingEnd.error.code, 'invalid-words');
+
+  const unvalidatedSentence = {
+    start: 0,
+    end: 3,
+    text: 'first second',
+    words: [
+      { text: 'first', start: 2, end: 3 },
+      { text: 'second', start: 0, end: 1 }
+    ]
+  };
+  assert.deepEqual(findWordState(unvalidatedSentence, 0.5), { index: 1, current: true });
+  assert.deepEqual(findWordState(unvalidatedSentence, 1.5), { index: 0, current: false });
+  assert.deepEqual(findWordState(unvalidatedSentence, 2.5), { index: 0, current: true });
+  assert.deepEqual(findWordState(unvalidatedSentence, 3.5), { index: 0, current: false });
+});
+
+test('auto-pause enableLatchOffsetSeconds defaults cleanly and validates overrides', () => {
+  const base = createTestPolicy();
+  assert.equal(COMPATIBILITY_RULES.playback.autoPause.enableLatchOffsetSeconds, 0.2);
+  assert.equal(base.playback.autoPause.enableLatchOffsetSeconds, 0.2);
+
+  const omittedAutoPause = { ...base.playback.autoPause };
+  delete omittedAutoPause.enableLatchOffsetSeconds;
+  const defaulted = createSubtitlePolicy({
+    ...base,
+    playback: {
+      ...base.playback,
+      autoPause: omittedAutoPause
+    }
+  });
+  assert.equal(defaulted.playback.autoPause.enableLatchOffsetSeconds, 0.2);
+
+  const overridden = createTestPolicy({
+    playback: { autoPause: { enableLatchOffsetSeconds: 0 } }
+  });
+  assert.equal(overridden.playback.autoPause.enableLatchOffsetSeconds, 0);
+
+  assert.throws(() => createTestPolicy({
+    playback: { autoPause: { enableLatchOffsetSeconds: -0.1 } }
+  }), /non-negative finite number/);
+});

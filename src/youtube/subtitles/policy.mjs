@@ -125,12 +125,25 @@ export function createSubtitlePolicy(input) {
     autoPause.rewindClearOffsetSeconds,
     'policy.playback.autoPause.rewindClearOffsetSeconds'
   );
+  const enableLatchOffsetSeconds = autoPause.enableLatchOffsetSeconds === undefined
+    ? COMPATIBILITY_RULES.playback.autoPause.enableLatchOffsetSeconds
+    : autoPause.enableLatchOffsetSeconds;
+  assertNonNegativeFinite(
+    enableLatchOffsetSeconds,
+    'policy.playback.autoPause.enableLatchOffsetSeconds'
+  );
 
   return deepFreezePolicy(clonePolicy({
     limits,
     grouping,
     scheduling,
-    playback
+    playback: {
+      ...playback,
+      autoPause: {
+        ...autoPause,
+        enableLatchOffsetSeconds
+      }
+    }
   }));
 }
 
@@ -155,7 +168,8 @@ export const COMPATIBILITY_RULES = Object.freeze({
       endBeforeSeconds: 0.035,
       endAfterSeconds: 0.65,
       holdOffsetSeconds: 0.02,
-      rewindClearOffsetSeconds: 0.35
+      rewindClearOffsetSeconds: 0.35,
+      enableLatchOffsetSeconds: 0.2
     })
   })
 });

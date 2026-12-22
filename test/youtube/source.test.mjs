@@ -321,3 +321,146 @@ test('fake source yields bounded batches with request identity and honors cancel
   assert.equal(blockedSource.getStats().aborted, 1);
   assert.ok(limits.maxBatchItems >= received[0].items.length);
 });
+
+test('cue normalization rejects non-monotonic word start and end ordering', () => {
+  const gate = () => createSubtitleBatchGate({
+    requestId: 'request-mono',
+    contentId: 'video-a',
+    contentVersion: 'v1',
+    limits: createLimits()
+  });
+  const wrap = (items) => ({
+    protocolVersion: SUBTITLE_SOURCE_PROTOCOL_VERSION,
+    requestId: 'request-mono',
+    contentId: 'video-a',
+    contentVersion: 'v1',
+    sequence: 0,
+    final: true,
+    items
+  });
+
+  const outOfOrder = gate().accept(wrap([{
+    start: 0,
+    end: 3,
+    text: 'first second',
+    words: [
+      { text: 'first', start: 2, end: 3 },
+      { text: 'second', start: 0, end: 1 }
+    ]
+  }]));
+  assert.equal(outOfOrder.ok, false);
+  assert.equal(outOfOrder.error.code, 'invalid-words');
+
+  const decreasingEnd = gate().accept(wrap([{
+    start: 0,
+    end: 3,
+    text: 'first second',
+    words: [
+      { text: 'first', start: 0, end: 3 },
+      { text: 'second', start: 1, end: 2 }
+    ]
+  }]));
+  assert.equal(decreasingEnd.ok, false);
+  assert.equal(decreasingEnd.error.code, 'invalid-words');
+});
+
+test('batch gate enforces total bytes including envelope overhead across empty, boundary, and multi-batch inputs', () => {
+  const batch = (overrides = {}) => ({
+    protocolVersion: SUBTITLE_SOURCE_PROTOCOL_VERSION,
+    requestId: 'request-bytes',
+    contentId: 'video-a',
+    contentVersion: 'v1',
+    sequence: 0,
+    final: true,
+    items: [],
+    ...overrides
+  });
+  const newGate = (maxSessionBytes, maxBatchBytes = 256) => createSubtitleBatchGate({
+    requestId: 'request-bytes',
+    contentId: 'video-a',
+    contentVersion: 'v1',
+    limits: createLimits({
+      maxBatchItems: 2,
+      maxBatchBytes,
+      maxBatches: 4,
+      maxSessionItems: 4,
+      maxSessionBytes
+    })
+  });
+
+  const emptyUnderLimit = newGate(16);
+  const emptyRejected = emptyUnderLimit.accept(batch());
+  assert.equal(emptyRejected.ok, false);
+  assert.equal(emptyRejected.error.code, 'session-bytes-exceeded');
+  assert.equal(emptyUnderLimit.getStats().bytes, 32);
+
+  const emptyExactMinusOne = newGate(31).accept(batch());
+  assert.equal(emptyExactMinusOne.ok, false);
+  assert.equal(emptyExactMinusOne.error.code, 'session-bytes-exceeded');
+
+  const emptyExact = newGate(32);
+  const emptyAccepted = emptyExact.accept(batch());
+  assert.equal(emptyAccepted.ok, true);
+  assert.equal(emptyAccepted.complete, true);
+  assert.equal(emptyAccepted.bytes, 32);
+  assert.equal(emptyExact.getStats().bytes, 32);
+
+  const singleExact = newGate(96);
+  const singleAccepted = singleExact.accept(batch({ items: [cue(0, 1, 'a'.repeat(40))] }));
+  assert.equal(singleAccepted.ok, true);
+  assert.equal(singleAccepted.bytes, 96);
+  assert.equal(singleExact.getStats().bytes, 96);
+
+  const singleOverByOne = newGate(95).accept(batch({ items: [cue(0, 1, 'a'.repeat(40))] }));
+  assert.equal(singleOverByOne.ok, false);
+  assert.equal(singleOverByOne.error.code, 'session-bytes-exceeded');
+
+  // 32 envelope + (24 + 40) + (24 + 20) = 140 bytes total.
+  const multiExact = newGate(140);
+  const exactFirst = multiExact.accept(batch({
+    sequence: 0,
+    final: false,
+    items: [cue(0, 1, 'a'.repeat(40))]
+  }));
+  assert.equal(exactFirst.ok, true);
+  assert.equal(exactFirst.bytes, 96);
+  const exactSecond = multiExact.accept(batch({
+    sequence: 1,
+    final: true,
+    items: [cue(1, 2, 'b'.repeat(20))]
+  }));
+  assert.equal(exactSecond.ok, true);
+  assert.equal(exactSecond.complete, true);
+  assert.equal(exactSecond.bytes, 140);
+  assert.equal(multiExact.getStats().bytes, 140);
+
+  const multiOverByOne = newGate(139);
+  assert.equal(multiOverByOne.accept(batch({
+    sequence: 0,
+    final: false,
+    items: [cue(0, 1, 'a'.repeat(40))]
+  })).ok, true);
+  const boundaryRejected = multiOverByOne.accept(batch({
+    sequence: 1,
+    final: true,
+    items: [cue(1, 2, 'b'.repeat(20))]
+  }));
+  assert.equal(boundaryRejected.ok, false);
+  assert.equal(boundaryRejected.error.code, 'session-bytes-exceeded');
+  assert.equal(multiOverByOne.getStats().bytes, 96);
+
+  const multiOverLimit = newGate(130);
+  assert.equal(multiOverLimit.accept(batch({
+    sequence: 0,
+    final: false,
+    items: [cue(0, 1, 'a'.repeat(40))]
+  })).ok, true);
+  const multiRejected = multiOverLimit.accept(batch({
+    sequence: 1,
+    final: true,
+    items: [cue(1, 2, 'b'.repeat(20))]
+  }));
+  assert.equal(multiRejected.ok, false);
+  assert.equal(multiRejected.error.code, 'session-bytes-exceeded');
+  assert.equal(multiOverLimit.getStats().bytes, 96);
+});

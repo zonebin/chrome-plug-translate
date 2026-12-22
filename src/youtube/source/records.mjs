@@ -35,7 +35,10 @@ function normalizeWordList(rawWords, limits, state) {
     if (!text) continue;
 
     const previous = words[words.length - 1];
-    if (previous && previous.text === text && previous.start === raw.start) continue;
+    if (previous) {
+      if (raw.start < previous.start || raw.end < previous.end) return null;
+      if (previous.text === text && previous.start === raw.start) continue;
+    }
 
     words.push({
       text,

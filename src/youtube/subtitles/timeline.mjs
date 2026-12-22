@@ -231,16 +231,28 @@ export function isWithinHold(sentence, time, holdAfterEndSeconds) {
 export function findWordState(sentence, time) {
   if (!sentence || !sentence.words.length) return null;
 
-  let activeIndex = sentence.words.length - 1;
+  let nextIndex = -1;
+  let nextEnd = Infinity;
+  let latestIndex = sentence.words.length - 1;
+  let latestEnd = -Infinity;
+
   for (let index = 0; index < sentence.words.length; index += 1) {
-    if (time < sentence.words[index].end) {
-      activeIndex = index;
-      break;
+    const word = sentence.words[index];
+    if (time >= word.start && time < word.end) {
+      return { index, current: true };
+    }
+    if (time < word.end && word.end < nextEnd) {
+      nextEnd = word.end;
+      nextIndex = index;
+    }
+    if (word.end >= latestEnd) {
+      latestEnd = word.end;
+      latestIndex = index;
     }
   }
-  const word = sentence.words[activeIndex];
+
   return {
-    index: activeIndex,
-    current: time >= word.start && time < word.end
+    index: nextIndex >= 0 ? nextIndex : latestIndex,
+    current: false
   };
 }

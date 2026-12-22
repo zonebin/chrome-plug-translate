@@ -665,8 +665,28 @@ export function createSubtitleCore(options) {
       loadDetail = null;
       failures.clear();
       evaluateDocumentPosition();
+      const loadEvents = [];
+      if (controls.repeat.enabled && document.sentences.length) {
+        const targetIndex = (
+          Number.isSafeInteger(controls.repeat.index) &&
+          controls.repeat.index >= 0 &&
+          controls.repeat.index < document.sentences.length
+        )
+          ? controls.repeat.index
+          : (activeIndex >= 0 ? activeIndex : 0);
+        controls.repeat.index = targetIndex;
+        const sentence = document.sentences[targetIndex];
+        if (
+          lastPlayback.currentTime >= sentence.end - policy.playback.repeatEndEpsilon ||
+          lastPlayback.currentTime < sentence.start - policy.playback.repeatRewindMargin
+        ) {
+          playbackMemory.pausedKey = null;
+          loadEvents.push(freezeCommand('media-seek', { time: sentence.start }));
+          if (lastPlayback.paused) loadEvents.push(freezeCommand('media-play', {}));
+        }
+      }
       const stateEvent = commitState();
-      dispatch([stateEvent]);
+      dispatch([stateEvent, ...loadEvents]);
       if (!lastPlayback.paused) scheduleTranslations();
       return { ok: true, status: loadStatus };
     } catch (error) {
@@ -1067,7 +1087,20 @@ export function createSubtitleCore(options) {
     if (typeof nextAutoPause !== 'boolean') return { ok: false, reason: 'invalid-auto-pause' };
     if (controls.autoPause === nextAutoPause) return { ok: true };
     controls.autoPause = nextAutoPause;
-    if (!nextAutoPause) playbackMemory.pausedKey = null;
+    if (!nextAutoPause) {
+      playbackMemory.pausedKey = null;
+    } else {
+      const sentence = currentActiveSentence();
+      const latchWindow = policy.playback.autoPause.enableLatchOffsetSeconds;
+      if (
+        lastPlayback.hasReport &&
+        lastPlayback.paused &&
+        sentence &&
+        lastPlayback.currentTime >= sentence.end - latchWindow
+      ) {
+        playbackMemory.pausedKey = sentence.key;
+      }
+    }
     dispatch([commitState()]);
     return { ok: true };
   }
@@ -1080,19 +1113,21 @@ export function createSubtitleCore(options) {
     if (!enabledValue) {
       controls.repeat.enabled = false;
       controls.repeat.index = null;
+    } else if (!document || !document.sentences.length) {
+      controls.repeat.enabled = true;
+      controls.repeat.index = Number.isSafeInteger(indexValue) && indexValue >= 0
+        ? indexValue
+        : null;
     } else {
       let index = indexValue;
       if (!Number.isSafeInteger(index)) {
         index = activeIndex >= 0 ? activeIndex : 0;
       }
-      if (
-        document &&
-        index >= 0 &&
-        index < document.sentences.length
-      ) {
+      if (index >= 0 && index < document.sentences.length) {
         controls.repeat.enabled = true;
         controls.repeat.index = index;
         const sentence = document.sentences[index];
+        playbackMemory.pausedKey = null;
         events.push(freezeCommand('media-seek', { time: sentence.start }));
         if (lastPlayback.paused) events.push(freezeCommand('media-play', {}));
       } else {

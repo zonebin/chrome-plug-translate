@@ -12,7 +12,7 @@ export function createSubtitleBatchGate({
   let nextSequence = 0;
   let batchCount = 0;
   let itemCount = 0;
-  let bytes = 0;
+  let bytes = BATCH_OVERHEAD_BYTES;
   let completed = false;
   let terminalError = null;
   const cues = [];
@@ -53,14 +53,15 @@ export function createSubtitleBatchGate({
     if (itemCount + normalized.cues.length > limits.maxSessionItems) {
       return reject('session-items-exceeded');
     }
-    if (bytes + normalized.bytes - BATCH_OVERHEAD_BYTES > limits.maxSessionBytes) {
+    const nextBytes = bytes + (normalized.bytes - BATCH_OVERHEAD_BYTES);
+    if (nextBytes > limits.maxSessionBytes) {
       return reject('session-bytes-exceeded');
     }
 
     batchCount += 1;
     nextSequence += 1;
     itemCount += normalized.cues.length;
-    bytes += normalized.bytes - BATCH_OVERHEAD_BYTES;
+    bytes = nextBytes;
     for (const cue of normalized.cues) cues.push(cue);
 
     if (batch.final) {
@@ -69,14 +70,14 @@ export function createSubtitleBatchGate({
         complete: true,
         cues,
         itemCount,
-        bytes: bytes + BATCH_OVERHEAD_BYTES
+        bytes
       });
     }
 
     return ok({
       complete: false,
       itemCount,
-      bytes: bytes + BATCH_OVERHEAD_BYTES
+      bytes
     });
   }
 
@@ -87,7 +88,7 @@ export function createSubtitleBatchGate({
         batchCount,
         nextSequence,
         itemCount,
-        bytes: bytes + BATCH_OVERHEAD_BYTES,
+        bytes,
         completed,
         failed: terminalError !== null
       };
