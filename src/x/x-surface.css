@@ -1,0 +1,31 @@
+.x-translate-node {
+  display: grid;
+  gap: 0.35rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block: 0.35rem 0.9rem;
+  color: var(--x-translate-text, #6c9f80);
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.x-translate-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.x-translate-progress,
+.x-translate-failure {
+  font-size: 0.9em;
+}
+
+.x-translate-retry {
+  justify-self: start;
+}
+
+@media (forced-colors: active) {
+  .x-translate-node {
+    color: CanvasText;
+  }
+}

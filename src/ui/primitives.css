@@ -1,0 +1,170 @@
+.ext-ui {
+  box-sizing: border-box;
+  max-width: 100%;
+  color: var(--ext-ui-text, CanvasText);
+  font: inherit;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.ext-ui[hidden] {
+  display: none !important;
+}
+
+.ext-ui:focus-visible {
+  outline: 2px solid var(--ext-ui-focus, Highlight);
+  outline-offset: 2px;
+  scroll-margin-block: 0.5rem;
+}
+
+.ext-button,
+.ext-input,
+.ext-select {
+  min-block-size: 2.25rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--ext-ui-border, ButtonBorder);
+  border-radius: 0.35rem;
+  background: var(--ext-ui-control, ButtonFace);
+  color: inherit;
+  white-space: normal;
+}
+
+.ext-button {
+  cursor: pointer;
+}
+
+.ext-button[aria-pressed="true"] {
+  border-color: var(--ext-ui-accent, Highlight);
+}
+
+.ext-button:disabled,
+.ext-input:disabled,
+.ext-select:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.ext-field {
+  display: grid;
+  gap: 0.3rem;
+  min-inline-size: 0;
+}
+
+.ext-field-label {
+  display: grid;
+  gap: 0.3rem;
+  min-inline-size: 0;
+}
+
+.ext-input,
+.ext-select {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.ext-field-hint {
+  opacity: 0.82;
+}
+
+.ext-field-error,
+.ext-status[data-tone="error"] {
+  color: var(--ext-ui-error, #b42318);
+}
+
+.ext-menu-root {
+  position: relative;
+  display: inline-flex;
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+}
+
+.ext-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 0.3rem);
+  inset-inline-start: 0;
+  z-index: 20;
+  display: grid;
+  gap: 0.2rem;
+  inline-size: max-content;
+  max-inline-size: min(22rem, calc(100vw - 2rem));
+  margin: 0;
+  padding: 0.3rem;
+  border: 1px solid var(--ext-ui-border, ButtonBorder);
+  border-radius: 0.45rem;
+  background: var(--ext-ui-surface, Canvas);
+  box-shadow: 0 0.4rem 1.2rem rgb(0 0 0 / 0.18);
+}
+
+.ext-menu-item {
+  display: block;
+  inline-size: 100%;
+  text-align: start;
+}
+
+.ext-status,
+.ext-quiet {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ext-visually-hidden {
+  position: absolute !important;
+  inline-size: 1px !important;
+  block-size: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  .ext-ui {
+    --ext-ui-text: CanvasText;
+    --ext-ui-focus: Highlight;
+    --ext-ui-border: ButtonBorder;
+    --ext-ui-control: ButtonFace;
+    --ext-ui-surface: Canvas;
+    --ext-ui-accent: Highlight;
+  }
+}
+
+@media (forced-colors: active) {
+  .ext-ui:focus-visible,
+  .ext-button[aria-pressed="true"] {
+    outline-color: Highlight;
+    border-color: Highlight;
+  }
+
+  .ext-field-error,
+  .ext-status[data-tone="error"] {
+    color: MarkText;
+    background: Mark;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .ext-ui:focus-visible {
+    outline-width: 3px;
+  }
+
+  .ext-button,
+  .ext-input,
+  .ext-select,
+  .ext-menu {
+    border-width: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ext-ui,
+  .ext-ui::before,
+  .ext-ui::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
