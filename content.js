@@ -4335,8 +4335,12 @@
       const beforeCount = byKey.size;
       const beforeHeight = scroller.scrollHeight;
       try {
+        const prevScrollTop = scroller.scrollTop;
         scroller.scrollTop = scroller.scrollHeight;
-        scroller.dispatchEvent(new Event('scroll'));
+        const isRealElement = typeof Element !== 'undefined' && scroller instanceof Element;
+        if (!isRealElement || scroller.scrollTop === prevScrollTop) {
+          scroller.dispatchEvent(new Event('scroll'));
+        }
       } catch (e) { break; }
       let grew = false;
       let pageAdvanced = false;

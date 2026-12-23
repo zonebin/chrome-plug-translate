@@ -297,6 +297,79 @@ test('transcript panel virtual scrolling accumulates every batch without losing 
   assert.equal(all.length, 8);
 });
 
+test('loadAllPanelCues avoids duplicate synthetic scroll on real elements when scrollTop changes', async () => {
+  const snippet = extractSlice('function deepElements(root)', 'const TRANSCRIPT_LABELS =');
+  class FakeDomElement extends FakeElement {}
+  class FakeEvent {
+    constructor(type) {
+      this.type = type;
+    }
+  }
+  const panel = new FakeDomElement('ytd-engagement-panel-section-list-renderer', {
+    visibility: 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED'
+  });
+  const scroller = new FakeDomElement('div', { id: 'transcript-scroller' });
+  scroller.clientHeight = 200;
+  scroller.scrollHeight = 500;
+  panel.append(scroller);
+
+  let scrollEvents = 0;
+  let nativeScheduled = false;
+  const batches = [
+    [['00:01', 'batch0']],
+    [['00:02', 'batch1']],
+    [['00:03', 'batch2']]
+  ];
+  let batchIndex = 0;
+  const setBatch = (entries) => {
+    scroller.children = [];
+    for (const [timestamp, text] of entries) scroller.append(panelSegment(timestamp, text));
+  };
+  setBatch(batches[0]);
+  let internalTop = 0;
+  Object.defineProperty(scroller, 'scrollTop', {
+    get() { return internalTop; },
+    set(val) {
+      const changed = val !== internalTop;
+      internalTop = val;
+      if (changed) nativeScheduled = true;
+    }
+  });
+  scroller.addEventListener('scroll', () => {
+    scrollEvents += 1;
+    batchIndex = Math.min(batchIndex + 1, batches.length - 1);
+    setBatch(batches[batchIndex]);
+    scroller.scrollHeight = 500 + batchIndex * 200;
+  });
+
+  const ctx = vm.createContext({
+    Element: FakeDomElement,
+    document: {
+      querySelectorAll(selector) {
+        if (selector === 'ytd-engagement-panel-section-list-renderer') return [panel];
+        return [];
+      }
+    },
+    Event: FakeEvent,
+    sleep: () => {
+      if (nativeScheduled) {
+        nativeScheduled = false;
+        scroller.dispatchEvent(new FakeEvent('scroll'));
+      }
+      return Promise.resolve();
+    },
+    Date,
+    Map,
+    Set,
+    Math
+  });
+  vm.runInContext(snippet, ctx, { filename: 'content-panel-scroll-real.js' });
+
+  const all = await ctx.loadAllPanelCues(ctx.extractPanelCues());
+  assert.deepEqual(Array.from(all, (cue) => cue.text), ['batch0', 'batch1', 'batch2']);
+  assert.ok(scrollEvents >= 2);
+});
+
 function classList(initial = []) {
   const values = new Set(initial);
   return {
