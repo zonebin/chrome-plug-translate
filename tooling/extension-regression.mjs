@@ -426,6 +426,7 @@ const installFixtureRoutes = async (context) => {
 };
 
 const storeFixtureSettings = async (extensionPage) => {
+  await extensionPage.evaluate(() => globalThis.getSettings());
   await extensionPage.evaluate(
     ({ settings, transcache }) =>
       new Promise((resolve, reject) => {

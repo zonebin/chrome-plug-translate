@@ -395,14 +395,24 @@ async function getSettings() {
   // 一次性迁移：升级经典模式默认字号与颜色样式（不再静默篡改用户首选引擎）。
   const STYLE_REV = 3;
   if ((stored.styleRev || 0) < STYLE_REV) {
-    merged.fontSize = DEFAULTS.fontSize;
-    merged.originalColor = DEFAULTS.originalColor;
-    merged.translationColor = DEFAULTS.translationColor;
-    merged.backgroundOpacity = DEFAULTS.backgroundOpacity;
-    merged.bottomOffset = DEFAULTS.bottomOffset;
-    merged.styleRev = STYLE_REV;
-    merged.settingsRev = (Number.isSafeInteger(stored.settingsRev) ? stored.settingsRev : 0) + 1;
-    await chrome.storage.local.set({ settings: merged });
+    const run = _saveChain.then(async () => {
+      const latestData = await chrome.storage.local.get('settings');
+      const latest = latestData.settings || {};
+      const latestMerged = sanitizeSettings(latest);
+      if ((latest.styleRev || 0) < STYLE_REV) {
+        latestMerged.fontSize = DEFAULTS.fontSize;
+        latestMerged.originalColor = DEFAULTS.originalColor;
+        latestMerged.translationColor = DEFAULTS.translationColor;
+        latestMerged.backgroundOpacity = DEFAULTS.backgroundOpacity;
+        latestMerged.bottomOffset = DEFAULTS.bottomOffset;
+        latestMerged.styleRev = STYLE_REV;
+        latestMerged.settingsRev = (Number.isSafeInteger(latest.settingsRev) ? latest.settingsRev : 0) + 1;
+        await chrome.storage.local.set({ settings: latestMerged });
+      }
+      return latestMerged;
+    });
+    _saveChain = run.catch(() => {});
+    return run;
   }
   return merged;
 }

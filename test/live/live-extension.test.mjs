@@ -131,3 +131,17 @@ test('common.js isolates per-provider API keys, migrates legacy key, and never l
   assert.equal(backToCustom.model, 'my-model');
   assert.equal(backToCustom.apiKey, 'sk-custom-1');
 });
+
+test('common.js getSettings migration serializes on _saveChain and does not clobber concurrent saveSettings', async () => {
+  const { ctx, readStored } = loadCommon({});
+  const [migrated, saved] = await Promise.all([
+    ctx.getSettings(),
+    ctx.saveSettings({ enabled: true, mode: 'legacy' })
+  ]);
+  assert.equal(migrated.styleRev, 3);
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.mode, 'legacy');
+  assert.equal(readStored().enabled, true);
+  assert.equal(readStored().mode, 'legacy');
+  assert.equal(readStored().styleRev, 3);
+});
