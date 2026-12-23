@@ -87,8 +87,24 @@ const fixtureHtml = () => {
     <title>Offline extension regression fixture - YouTube</title>
     <style>
       html, body { margin: 0; min-height: 900px; background: #111; color: #eee; }
-      #movie_player { width: 720px; height: 405px; position: relative; }
+      ytd-app { display: block; }
+      #movie_player { width: 720px; height: 405px; position: relative; overflow: hidden; }
       #movie_player video { width: 100%; height: 100%; }
+      .ytp-chrome-bottom { position: absolute; left: 12px; bottom: 12px; height: 40px; pointer-events: none; }
+      .ytp-chrome-controls { display: flex; justify-content: flex-end; width: 100%; height: 100%; }
+      .ytp-right-controls {
+        display: flex;
+        align-items: center;
+        height: 100%;
+        margin-left: auto;
+        padding: 0 4px;
+        box-sizing: border-box;
+        background: rgba(0, 0, 0, 0.45);
+      }
+      .ytp-right-controls-left { display: flex; flex: 0 0 72px; width: 72px; height: 100%; }
+      .ytp-right-controls-right { display: flex; align-items: center; height: 100%; }
+      .ytp-fullscreen-button { display: block; flex: 0 0 48px; width: 48px; height: 40px; }
+      .ytp-button { border: 0; padding: 0; background: transparent; }
       .fixture-panel { position: fixed; left: 8px; display: block; width: 360px; height: 220px; }
       #comments-panel { top: 8px; }
       #transcript-panel { top: 240px; }
@@ -98,30 +114,47 @@ const fixtureHtml = () => {
     </style>
   </head>
   <body>
-    <ytd-watch-flexy>
-      <div id="movie_player"></div>
-      <ytd-watch-metadata><h1 id="title">Offline subtitle regression</h1></ytd-watch-metadata>
-    </ytd-watch-flexy>
-    <ytd-engagement-panel-section-list-renderer
-      id="comments-panel"
-      class="fixture-panel"
-      target-id="engagement-panel-comments"
-      visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"
-    >
-      <ytd-transcript-segment-renderer>
-        <div class="segment-timestamp">99:59</div>
-        <div>Wrong panel sentence</div>
-      </ytd-transcript-segment-renderer>
-    </ytd-engagement-panel-section-list-renderer>
-    <ytd-engagement-panel-section-list-renderer
-      id="transcript-panel"
-      class="fixture-panel"
-      target-id="engagement-panel-searchable-transcript"
-      visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"
-    >
-      <div id="transcript-scroller"><div id="transcript-content"></div></div>
-      <div id="transcript-shadow-host"></div>
-    </ytd-engagement-panel-section-list-renderer>
+    <ytd-app>
+      <ytd-watch-flexy>
+        <div id="movie_player">
+          <div class="ytp-chrome-bottom">
+            <div class="ytp-chrome-controls">
+              <div class="ytp-right-controls">
+                <div class="ytp-right-controls-left"></div>
+                <div class="ytp-right-controls-right">
+                  <button
+                    type="button"
+                    class="ytp-fullscreen-button ytp-button"
+                    aria-label="Full screen"
+                  ></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ytd-watch-metadata><h1 id="title">Offline subtitle regression</h1></ytd-watch-metadata>
+      </ytd-watch-flexy>
+      <ytd-engagement-panel-section-list-renderer
+        id="comments-panel"
+        class="fixture-panel"
+        target-id="engagement-panel-comments"
+        visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"
+      >
+        <ytd-transcript-segment-renderer>
+          <div class="segment-timestamp">99:59</div>
+          <div>Wrong panel sentence</div>
+        </ytd-transcript-segment-renderer>
+      </ytd-engagement-panel-section-list-renderer>
+      <ytd-engagement-panel-section-list-renderer
+        id="transcript-panel"
+        class="fixture-panel"
+        target-id="engagement-panel-searchable-transcript"
+        visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"
+      >
+        <div id="transcript-scroller"><div id="transcript-content"></div></div>
+        <div id="transcript-shadow-host"></div>
+      </ytd-engagement-panel-section-list-renderer>
+    </ytd-app>
     <script>
       const fixtureVideoId = ${JSON.stringify(FIXTURE_VIDEO_ID)};
       const fixtureBatches = ${batches};
@@ -202,6 +235,23 @@ const fixtureHtml = () => {
         encodeURIComponent(fixtureVideoId) +
         "&lang=en&name=Live-stream%20chat&fmt=json3";
       const moviePlayer = document.getElementById("movie_player");
+      const fixtureChromeBottom = moviePlayer.querySelector(".ytp-chrome-bottom");
+      const syncFixtureChromeWidth = () => {
+        fixtureChromeBottom.style.width =
+          Math.max(0, moviePlayer.clientWidth - 24) + "px";
+      };
+      syncFixtureChromeWidth();
+      window.addEventListener("resize", syncFixtureChromeWidth);
+      if (typeof ResizeObserver !== "undefined") {
+        const fixturePlayerObserver = new ResizeObserver(() => {
+          if (
+            document.documentElement.classList.contains("dsh-stage-active")
+          ) {
+            syncFixtureChromeWidth();
+          }
+        });
+        fixturePlayerObserver.observe(moviePlayer);
+      }
       window.__fixtureBridgeEvents = [];
       window.addEventListener("message", (event) => {
         const data = event.data;
@@ -509,6 +559,9 @@ const runSubtitleRegressionScenario = async (context, extensionPage) => {
         clientHeight: list?.clientHeight ?? 0,
         scrollHeight: list?.scrollHeight ?? 0,
         bridgeEvents: window.__fixtureBridgeEvents || [],
+        appStaysFirst:
+          document.querySelector("ytd-app")?.parentElement === document.body &&
+          document.body.firstElementChild === document.querySelector("ytd-app"),
       };
     });
 
@@ -535,6 +588,11 @@ const runSubtitleRegressionScenario = async (context, extensionPage) => {
         (event) => event.type === "subtitle-loaded",
       ),
       "the fixture should exercise the page-bridge chat-track interception",
+    );
+    assert.equal(
+      initial.appStaysFirst,
+      true,
+      "classic mode must not reparent or reorder ytd-app",
     );
     assert.ok(
       initial.scrollHeight > initial.clientHeight,
@@ -640,6 +698,300 @@ const runSubtitleRegressionScenario = async (context, extensionPage) => {
       null,
       { timeout: 5000 },
     );
+
+    const captureHighlight = () =>
+      page.evaluate(() => {
+        const caption = document.querySelector(
+          "#dsh-bottom-captions .dsh-cap-original",
+        );
+        const words = Array.from(
+          document.querySelectorAll("#dsh-bottom-captions .dsh-word"),
+        );
+        const activeWord = caption?.querySelector(
+          ".dsh-word.active-current",
+        );
+        const captionStyle = caption ? getComputedStyle(caption) : null;
+        const wordStyle = activeWord ? getComputedStyle(activeWord) : null;
+        const pseudoStyle = activeWord
+          ? getComputedStyle(activeWord, "::after")
+          : null;
+        return {
+          base: captionStyle?.getPropertyValue("--dsh-cap-base").trim() ?? "",
+          highlight:
+            captionStyle?.getPropertyValue("--dsh-cap-hl").trim() ?? "",
+          textShadow: captionStyle?.textShadow ?? "",
+          activeColor: wordStyle?.color ?? "",
+          pseudoBackground: pseudoStyle?.backgroundImage ?? "",
+          pseudoShadow: pseudoStyle?.textShadow ?? "",
+          pseudoAnimation: pseudoStyle?.animationName ?? "",
+          words: words.map((word) => ({
+            text: word.dataset.follow ?? "",
+            played: word.classList.contains("played"),
+            active: word.classList.contains("active"),
+            current: word.classList.contains("active-current"),
+          })),
+        };
+      });
+
+    await page.evaluate(() => {
+      document.querySelector("video").currentTime = 8.9;
+    });
+    await page.waitForFunction(
+      () =>
+        Boolean(document.querySelector("#dsh-bottom-captions .dsh-word.played")) &&
+        Boolean(document.querySelector("#dsh-bottom-captions .dsh-word.active-current")),
+      null,
+      { timeout: 5000 },
+    );
+    const legacyHighlight = await captureHighlight();
+    assert.ok(legacyHighlight.words.some((word) => word.played));
+    assert.ok(legacyHighlight.words.some((word) => word.current));
+    assert.ok(legacyHighlight.words.some(
+      (word) => !word.played && !word.active && !word.current,
+    ));
+
+    await page.waitForFunction(
+      () => {
+        const player = document.querySelector("#movie_player");
+        const controls = player?.querySelector(".ytp-chrome-bottom");
+        if (!player || !controls) return false;
+        const playerRect = player.getBoundingClientRect();
+        const controlsRect = controls.getBoundingClientRect();
+        return (
+          controlsRect.left >= playerRect.left - 0.5 &&
+          controlsRect.right <= playerRect.right + 0.5 &&
+          Math.abs(controlsRect.width - (playerRect.width - 24)) < 1.5
+        );
+      },
+      null,
+      { timeout: 5000 },
+    );
+
+    await page.locator("#dsh-stage-mode-btn").click();
+    await page
+      .locator('.dsh-mode-menu .dsh-menu-item[data-mode="learning"]')
+      .click();
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector("#dsh-bottom-captions.video-overlay")
+          ?.contains(document.querySelector(".dsh-word.active-current")) ?? false,
+      null,
+      { timeout: 5000 },
+    );
+    await page.waitForFunction(
+      () => {
+        const player = document.querySelector("#movie_player");
+        const button = document.querySelector("#dsh-translate-btn");
+        const bottom = player?.querySelector(".ytp-chrome-bottom");
+        if (!player || !button || !bottom) return false;
+        const playerRect = player.getBoundingClientRect();
+        const buttonRect = button.getBoundingClientRect();
+        const bottomRect = bottom.getBoundingClientRect();
+        return (
+          Math.abs(buttonRect.width - 36) < 0.5 &&
+          buttonRect.left >= playerRect.left - 0.5 &&
+          buttonRect.right <= playerRect.right + 0.5 &&
+          bottomRect.left >= playerRect.left - 0.5 &&
+          bottomRect.right <= playerRect.right + 0.5 &&
+          Math.abs(bottomRect.width - (playerRect.width - 24)) < 1.5
+        );
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const learningHighlight = await captureHighlight();
+    assert.deepEqual(
+      learningHighlight,
+      legacyHighlight,
+      "learning-mode caption highlight must match classic mode exactly",
+    );
+    const restoredUi = await page.evaluate(() => {
+      const player = document.querySelector("#movie_player");
+      const button = document.querySelector("#dsh-translate-btn");
+      const bottom = player?.querySelector(".ytp-chrome-bottom");
+      const rightControls = player?.querySelector(".ytp-right-controls-right");
+      const fullscreen = player?.querySelector(".ytp-fullscreen-button");
+      const bottomCaptions = document.querySelector("#dsh-bottom-captions");
+      const stage = document.querySelector("#dsh-stage");
+      const rect = (element) => element?.getBoundingClientRect().toJSON() ?? null;
+      return {
+        rootClasses: [...document.documentElement.classList],
+        appStaysFirst:
+          document.querySelector("ytd-app")?.parentElement === document.body &&
+          document.body.firstElementChild === document.querySelector("ytd-app"),
+        appNextSiblingIsStage:
+          document.querySelector("ytd-app")?.nextElementSibling === stage,
+        playerInlineStyle: {
+          position: player?.style.position ?? "",
+          left: player?.style.left ?? "",
+          top: player?.style.top ?? "",
+          width: player?.style.width ?? "",
+          height: player?.style.height ?? "",
+        },
+        buttonParentIsRightControls: button?.parentElement === rightControls,
+        buttonFollowsFullscreen: button?.previousElementSibling === fullscreen,
+        buttonHasInStageClass: button?.classList.contains("in-stage") ?? false,
+        buttonRect: rect(button),
+        bottomRect: rect(bottom),
+        playerRect: rect(player),
+        stageDisplay: stage ? getComputedStyle(stage).display : "",
+        stageClass: stage?.className ?? "",
+        bottomCaptionParentIsPlayer:
+          bottomCaptions?.parentElement === player,
+        bottomCaptionIsOverlay:
+          bottomCaptions?.classList.contains("video-overlay") ?? false,
+        bottomCaptionDisplay: bottomCaptions
+          ? getComputedStyle(bottomCaptions).display
+          : "",
+      };
+    });
+    assert.ok(restoredUi.rootClasses.includes("dsh-learning-mode"));
+    assert.equal(restoredUi.rootClasses.includes("dsh-stage-active"), false);
+    assert.equal(restoredUi.rootClasses.includes("dsh-legacy-mode"), false);
+    assert.equal(restoredUi.appStaysFirst, true);
+    assert.equal(restoredUi.appNextSiblingIsStage, false);
+    assert.deepEqual(restoredUi.playerInlineStyle, {
+      position: "",
+      left: "",
+      top: "",
+      width: "",
+      height: "",
+    });
+    assert.equal(restoredUi.stageDisplay, "none");
+    assert.equal(restoredUi.stageClass, "");
+    assert.equal(restoredUi.buttonParentIsRightControls, true);
+    assert.equal(restoredUi.buttonFollowsFullscreen, true);
+    assert.equal(restoredUi.buttonHasInStageClass, false);
+    assert.ok(restoredUi.buttonRect);
+    assert.ok(restoredUi.bottomRect);
+    assert.ok(restoredUi.playerRect);
+    assert.ok(
+      Math.abs(restoredUi.buttonRect.width - 36) < 0.5,
+      `entry button must keep its full 36px width: ${JSON.stringify(restoredUi.buttonRect)}`,
+    );
+    assert.ok(
+      restoredUi.buttonRect.left >= restoredUi.playerRect.left - 0.5 &&
+        restoredUi.buttonRect.right <= restoredUi.playerRect.right + 0.5,
+      `entry button must stay inside the player: ${JSON.stringify(restoredUi)}`,
+    );
+    assert.ok(
+      restoredUi.bottomRect.left >= restoredUi.playerRect.left - 0.5 &&
+        restoredUi.bottomRect.right <= restoredUi.playerRect.right + 0.5,
+      `native control bar must fit the restored player: ${JSON.stringify(restoredUi)}`,
+    );
+    assert.ok(
+      Math.abs(
+        restoredUi.bottomRect.width - (restoredUi.playerRect.width - 24),
+      ) < 1.5,
+      `native control bar width must be recalculated after leaving classic mode: ${JSON.stringify(restoredUi)}`,
+    );
+    assert.equal(restoredUi.bottomCaptionParentIsPlayer, true);
+    assert.equal(restoredUi.bottomCaptionIsOverlay, true);
+    assert.notEqual(restoredUi.bottomCaptionDisplay, "none");
+
+    await page.evaluate(() => {
+      document
+        .querySelector('.dsh-mode-menu .dsh-menu-item[data-mode="legacy"]')
+        ?.click();
+    });
+    await page.waitForFunction(
+      () => document.documentElement.classList.contains("dsh-stage-active"),
+      null,
+      { timeout: 5000 },
+    );
+    await page.waitForTimeout(120);
+    await page.evaluate(() => {
+      const modeMenu = document.querySelector(".dsh-mode-menu");
+      modeMenu?.querySelector('[data-mode="off"]')?.click();
+      modeMenu?.querySelector('[data-mode="learning"]')?.click();
+    });
+    await page.waitForFunction(
+      () => {
+        const root = document.documentElement;
+        const player = document.querySelector("#movie_player");
+        const button = document.querySelector("#dsh-translate-btn");
+        const controls = player?.querySelector(".ytp-chrome-bottom");
+        if (
+          !root.classList.contains("dsh-learning-mode") ||
+          root.classList.contains("dsh-stage-active") ||
+          root.classList.contains("dsh-legacy-mode") ||
+          !player ||
+          !button ||
+          !controls
+        ) {
+          return false;
+        }
+        const playerRect = player.getBoundingClientRect();
+        const buttonRect = button.getBoundingClientRect();
+        const controlsRect = controls.getBoundingClientRect();
+        return (
+          button.parentElement ===
+            player.querySelector(".ytp-right-controls-right") &&
+          !button.classList.contains("in-stage") &&
+          Math.abs(buttonRect.width - 36) < 0.5 &&
+          buttonRect.left >= playerRect.left - 0.5 &&
+          buttonRect.right <= playerRect.right + 0.5 &&
+          controlsRect.left >= playerRect.left - 0.5 &&
+          controlsRect.right <= playerRect.right + 0.5 &&
+          Math.abs(controlsRect.width - (playerRect.width - 24)) < 1.5
+        );
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const rapidRestoredUi = await page.evaluate(() => {
+      const player = document.querySelector("#movie_player");
+      const button = document.querySelector("#dsh-translate-btn");
+      const bottom = player?.querySelector(".ytp-chrome-bottom");
+      const captions = document.querySelector("#dsh-bottom-captions");
+      return {
+        buttonRect: button?.getBoundingClientRect().toJSON() ?? null,
+        bottomRect: bottom?.getBoundingClientRect().toJSON() ?? null,
+        playerRect: player?.getBoundingClientRect().toJSON() ?? null,
+        buttonInStage: button?.classList.contains("in-stage") ?? true,
+        playerInlineStyle: {
+          position: player?.style.position ?? "",
+          left: player?.style.left ?? "",
+          top: player?.style.top ?? "",
+          width: player?.style.width ?? "",
+          height: player?.style.height ?? "",
+        },
+        captionParentIsPlayer: captions?.parentElement === player,
+        captionIsOverlay:
+          captions?.classList.contains("video-overlay") ?? false,
+      };
+    });
+    assert.equal(rapidRestoredUi.buttonInStage, false);
+    assert.deepEqual(rapidRestoredUi.playerInlineStyle, {
+      position: "",
+      left: "",
+      top: "",
+      width: "",
+      height: "",
+    });
+    assert.ok(
+      Math.abs(rapidRestoredUi.buttonRect.width - 36) < 0.5,
+      `rapid off -> learning must preserve button width: ${JSON.stringify(rapidRestoredUi)}`,
+    );
+    assert.ok(
+      rapidRestoredUi.buttonRect.left >=
+        rapidRestoredUi.playerRect.left - 0.5 &&
+        rapidRestoredUi.buttonRect.right <=
+          rapidRestoredUi.playerRect.right + 0.5,
+      `rapid off -> learning must keep the button inside the player: ${JSON.stringify(rapidRestoredUi)}`,
+    );
+    assert.ok(
+      rapidRestoredUi.bottomRect.right <=
+        rapidRestoredUi.playerRect.right + 0.5 &&
+        Math.abs(
+          rapidRestoredUi.bottomRect.width -
+            (rapidRestoredUi.playerRect.width - 24),
+        ) < 1.5,
+      `rapid off -> learning must recalculate the native control bar: ${JSON.stringify(rapidRestoredUi)}`,
+    );
+    assert.equal(rapidRestoredUi.captionParentIsPlayer, true);
+    assert.equal(rapidRestoredUi.captionIsOverlay, true);
 
     assert.equal(
       pageDiagnostics.filter((line) => line.startsWith("pageerror:")).length,

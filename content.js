@@ -41,20 +41,28 @@
   let stageEl = null, legacyViewEl = null, learningViewEl = null;
   let legacySubAreaEl = null, learnSubAreaEl = null;
   let legacySlotEl = null, learnSlotEl = null, learnVidStage = null, captionHostEl = null, slotResizeObs = null;
-  let legacyCtlEl = null, legacyTimelineFillEl = null, legacyTimeFloatEl = null;
-  let legacyThumbEl = null, legacyTitleEl = null;
-  let legacyPlayEl = null, legacyAutoEl = null, legacyRepeatEl = null, legacySpeedBtnEl = null;
+  let legacyCtlEl = null, legacyTimeEl = null, legacyIdxEl = null;
+  let legacyPlayEl = null, legacyMuteEl = null, legacySpeedBtnEl = null;
   let learnCtlEl = null, learnSidebarEl = null, learnListEl = null, learnTabCountEl = null;
   let learnAuraEl = null, learnNavTitleEl = null, learnNavChannelEl = null, learnEngineEl = null;
   let learnNavRightEl = null, learnEngineProviderEl = null, learnEngineLangEl = null, engineMenuEl = null;
-  let learnProgFillEl = null, learnProgScrubEl = null, learnTimeEl = null;
-  let learnPlayEl = null, learnAutoEl = null, learnRepeatEl = null, learnMuteEl = null;
+  let modeMenuProviderDescEl = null, lastOverlayControlsBottom = '';
+  let learnTimeEl = null;
+  let learnPlayEl = null, learnMuteEl = null;
   let learnSpeedBtnEl = null, learnIdxEl = null;
   let speedPanelEl = null, speedSliderEl = null, speedValueEl = null;
   let lastSyncedMp = null;
   let lastSlotRectKey = '';
   let pendingStageSync = false;
-  let originalScrollY = 0;
+  let overlayOffsetObs = null;
+  let overlayOffsetTarget = null;
+  let overlayOffsetChrome = null;
+  let overlayOffsetRaf = 0;
+  let nativeLayoutSyncTimer = 0;
+  let nativeLayoutSyncRaf = 0;
+  let nativeLayoutSyncPending = false;
+  let stageEntrySidebarWidth = null;
+  let stageEntryViewportWidth = 0;
   let learnRate = 1;
   let repeatOn = false;
   let repeatIdx = -1;
@@ -105,8 +113,10 @@
     pause: 'M6 5h4v14H6V5zm8 0h4v14h-4V5z',
     prev: 'M6 6h2v12H6zm3.5 6l8.5 6V6z',
     next: 'M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z',
-    repeat: 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',
-    autoPause: 'M4 16a1 1 0 0 0-1 1v4a1 1 0 0 0 2 0v-4a1 1 0 0 0-1-1zm4 0a1 1 0 0 0-1 1v4a1 1 0 0 0 2 0v-4a1 1 0 0 0-1-1zM16 2.61c0-.49.6-.78 1.04-.5l3.68 2.39a.59.59 0 0 1 0 1l-3.68 2.39c-.44.28-1.04-.01-1.04-.5V2.61zM3 7a3 3 0 0 1 3-3h6a1 1 0 1 1 0 2H6a1 1 0 0 0-1 1v4a1 1 0 1 1-2 0V7zm17 6a1 1 0 0 1 1 1v4.5a3 3 0 0 1-3 3h-6a1 1 0 1 1 0-2h6a1 1 0 0 0 1-1V14a1 1 0 0 1 1-1z',
+    rewind2: [
+      'M8.49,21.29q-1.64-0.71-2.85-1.93T3.71,16.51T3,13q0-0.43 0.29-0.71T4,12t0.71,0.29T5,13q0,2.92 2.04,4.96T12,20t4.96-2.04Q19,15.93 19,13q0-2.93-2.04-4.96T12,6H11.85L12.7,6.85q0.3,0.3 0.29,0.7T12.7,8.25q-0.3,0.3-0.71,0.31q-0.41,0.01-0.71-0.29L8.7,5.7Q8.4,5.4 8.4,5T8.7,4.3l2.57-2.57q0.3-0.3 0.71-0.29T12.7,1.75q0.28,0.3 0.29,0.7T12.7,3.15L11.85,4H12q1.88,0 3.51,0.71q1.64,0.71 2.85,1.93t1.93,2.85T21,13t-0.71,3.51t-1.93,2.85t-2.85,1.93T12,22T8.49,21.29Z',
+      { d: 'M10.25 11.6q0.2-1.35 1.75-1.35t1.75 1.3q0 0.75-0.9 1.55l-2.6 2.15h3.6', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+    ],
     close: 'M18.3 5.71a1 1 0 0 0-1.41 0L12 10.59 7.11 5.7A1 1 0 0 0 5.7 7.11L10.59 12 5.7 16.89a1 1 0 1 0 1.41 1.41L12 13.41l4.89 4.89a1 1 0 0 0 1.41-1.41L13.41 12l4.89-4.89a1 1 0 0 0 0-1.4z',
     back: 'M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z',
     fullscreen: 'M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z',
@@ -177,12 +187,23 @@
     }
   }
 
+  function refreshModeMenuProvider() {
+    if (!modeMenuProviderDescEl) return;
+    const s = settings || DEFAULTS;
+    const pLabel = (PROVIDERS[s.provider] && PROVIDERS[s.provider].label) || s.provider || '翻译';
+    const cleanProvider = pLabel.replace(/（.*）/, '');
+    const targetLang = s.targetLang || '简体中文';
+    modeMenuProviderDescEl.textContent = cleanProvider + ' · ' + targetLang;
+  }
+
   function refreshEngineMenu() {
-    if (!engineMenuEl) return;
-    const curProvider = (settings && settings.provider) || DEFAULTS.provider;
-    engineMenuEl.querySelectorAll('.dsh-menu-item').forEach((it) => {
-      it.classList.toggle('on', it.dataset.provider === curProvider);
-    });
+    if (engineMenuEl) {
+      const curProvider = (settings && settings.provider) || DEFAULTS.provider;
+      engineMenuEl.querySelectorAll('.dsh-menu-item').forEach((it) => {
+        it.classList.toggle('on', it.dataset.provider === curProvider);
+      });
+    }
+    refreshModeMenuProvider();
   }
 
   async function applyProvider(providerKey) {
@@ -261,20 +282,25 @@
   function showEngineMenu(anchor) {
     if (!engineMenuEl) ensureEngineMenu();
     if (!engineMenuEl || !anchor) return;
+    const r = anchor.getBoundingClientRect();
     hideModeMenu();
     refreshEngineMenu();
-    const r = anchor.getBoundingClientRect();
     engineMenuEl.style.visibility = 'hidden';
     engineMenuEl.style.display = 'block';
     const mw = engineMenuEl.offsetWidth || 248;
     const mh = engineMenuEl.offsetHeight || 196;
+    const openUp = r.bottom + 8 + mh > window.innerHeight - 8 && r.top > mh + 16;
     engineMenuEl.style.position = 'fixed';
     engineMenuEl.style.bottom = 'auto';
-    engineMenuEl.style.top = Math.round(Math.min(window.innerHeight - mh - 8, r.bottom + 8)) + 'px';
+    engineMenuEl.style.top = Math.round(
+      openUp ? Math.max(8, r.top - mh - 8) : Math.min(window.innerHeight - mh - 8, r.bottom + 8)
+    ) + 'px';
     engineMenuEl.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))) + 'px';
     engineMenuEl.style.visibility = '';
-    anchor.classList.add('is-open');
-    anchor.setAttribute('aria-expanded', 'true');
+    if (anchor === learnEngineEl) {
+      anchor.classList.add('is-open');
+      anchor.setAttribute('aria-expanded', 'true');
+    }
   }
 
   function refreshTranslateButton() {
@@ -285,9 +311,10 @@
       syncStageModeButton();
     }
     if (!modeMenuEl) return;
-    modeMenuEl.querySelectorAll('.dsh-menu-item').forEach((it) => {
+    modeMenuEl.querySelectorAll('.dsh-menu-item[data-mode]').forEach((it) => {
       it.classList.toggle('on', it.dataset.mode === mode);
     });
+    refreshModeMenuProvider();
   }
 
   function applyMode(m) {
@@ -305,7 +332,6 @@
       refreshTranslateButton();
       return;
     }
-    setStageMode(m);
     if (enabled) {
       if (!sentences.length) acquireAndLoad();
       start();
@@ -315,7 +341,8 @@
         lastActiveKey = null;
         const curIdx = Math.max(0, currentSentenceIndex());
         updateBottom(curIdx);
-        highlightActive(curIdx);
+        if (mode === 'learning') lastActiveKey = sentences[curIdx].key;
+        else highlightActive(curIdx);
       }
     } else {
       stop();
@@ -354,11 +381,39 @@
       d.addEventListener('click', (e) => { e.stopPropagation(); applyMode(m); });
       modeMenuEl.appendChild(d);
     };
-    mk('学习模式', '整句字幕 · 句末暂停 · 沉浸练习', 'learning', ICONS.learnIcon);
+    mk('学习模式', '视频底部双语字幕 · 保留原生界面', 'learning', ICONS.learnIcon);
     mk('经典模式', '双栏字幕 · 底部大字 · 金色高亮', 'legacy', ICONS.modeSwitch);
     const sep = document.createElement('div');
     sep.className = 'dsh-menu-sep';
     modeMenuEl.appendChild(sep);
+    const providerRow = document.createElement('button');
+    providerRow.type = 'button';
+    providerRow.className = 'dsh-menu-item dsh-menu-provider-row';
+    const pDot = document.createElement('span');
+    pDot.className = 'dsh-engine-item-dot';
+    pDot.setAttribute('aria-hidden', 'true');
+    const pTxt = document.createElement('div');
+    pTxt.className = 'dsh-menu-item-text';
+    const pTitle = document.createElement('div');
+    pTitle.className = 'dsh-menu-item-title';
+    pTitle.textContent = '翻译接口';
+    modeMenuProviderDescEl = document.createElement('div');
+    modeMenuProviderDescEl.className = 'dsh-menu-item-desc';
+    pTxt.append(pTitle, modeMenuProviderDescEl);
+    const pChev = document.createElement('span');
+    pChev.className = 'dsh-menu-provider-chevron';
+    pChev.setAttribute('aria-hidden', 'true');
+    pChev.appendChild(makeSvg('0 0 24 24', 14, [ICONS.chevronDown]));
+    providerRow.append(pDot, pTxt, pChev);
+    providerRow.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showEngineMenu(providerRow);
+    });
+    modeMenuEl.appendChild(providerRow);
+    refreshModeMenuProvider();
+    const sep2 = document.createElement('div');
+    sep2.className = 'dsh-menu-sep';
+    modeMenuEl.appendChild(sep2);
     mk('关闭翻译', '退出当前翻译视图', 'off', ICONS.close);
     (document.body || document.documentElement).appendChild(modeMenuEl);
   }
@@ -367,14 +422,18 @@
     if (!modeMenuEl) ensureModeMenu();
     if (!modeMenuEl || !anchor) return;
     hideEngineMenu();
+    refreshModeMenuProvider();
     const r = anchor.getBoundingClientRect();
     modeMenuEl.style.visibility = 'hidden';
     modeMenuEl.style.display = 'block';
     const mw = modeMenuEl.offsetWidth || 256;
-    const mh = modeMenuEl.offsetHeight || 176;
+    const mh = modeMenuEl.offsetHeight || 220;
+    const openUp = r.bottom + 8 + mh > window.innerHeight - 8 && r.top > mh + 16;
     modeMenuEl.style.position = 'fixed';
     modeMenuEl.style.bottom = 'auto';
-    modeMenuEl.style.top = Math.round(Math.min(window.innerHeight - mh - 8, r.bottom + 8)) + 'px';
+    modeMenuEl.style.top = Math.round(
+      openUp ? Math.max(8, r.top - mh - 8) : Math.min(window.innerHeight - mh - 8, r.bottom + 8)
+    ) + 'px';
     modeMenuEl.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))) + 'px';
     modeMenuEl.style.visibility = '';
     const openedByStage = anchor === stageModeBtnEl;
@@ -417,12 +476,56 @@
     return stageModeBtnEl;
   }
 
-  function mountTranslateButton() {
-    const fullscreen = document.querySelector('.ytp-fullscreen-button');
+  function findNativeFullscreenButton() {
+    return document.querySelector('#movie_player .ytp-fullscreen-button') ||
+      document.querySelector('.ytp-fullscreen-button');
+  }
+
+  function placeTranslateButtonInNativeChrome() {
+    if (!translateBtnEl) return false;
+    const fullscreen = findNativeFullscreenButton();
     const host = fullscreen && fullscreen.parentElement;
-    if (translateBtnEl && translateBtnEl.isConnected) {
-      if (!translateBtnEl.classList.contains('in-stage') && fullscreen && host && !host.contains(translateBtnEl)) {
+    if (fullscreen && host) {
+      if (translateBtnEl.parentElement !== host || translateBtnEl.previousElementSibling !== fullscreen) {
         fullscreen.after(translateBtnEl);
+      }
+      translateBtnEl.classList.remove('in-stage');
+      return true;
+    }
+    const meta = document.querySelector('ytd-watch-metadata');
+    const title = meta && (meta.querySelector('#title') || meta.querySelector('h1'));
+    const fallback = title || (meta && meta.firstElementChild);
+    if (fallback) {
+      if (translateBtnEl.parentElement !== fallback.parentElement || translateBtnEl.previousElementSibling !== fallback) {
+        fallback.after(translateBtnEl);
+      }
+      translateBtnEl.classList.remove('in-stage');
+      return true;
+    }
+    return false;
+  }
+
+  function syncTranslateButtonPlacement() {
+    if (!translateBtnEl) return false;
+    const stageActive = document.documentElement.classList.contains('dsh-stage-active');
+    if (stageActive) {
+      if (!stageEl) ensureStage();
+      if (stageEl && translateBtnEl.parentElement !== stageEl) {
+        stageEl.appendChild(translateBtnEl);
+      }
+      const placed = !!stageEl && translateBtnEl.parentElement === stageEl;
+      translateBtnEl.classList.toggle('in-stage', placed);
+      return placed;
+    }
+    return placeTranslateButtonInNativeChrome();
+  }
+
+  function mountTranslateButton() {
+    if (translateBtnEl && translateBtnEl.isConnected) {
+      const beforeParent = translateBtnEl.parentElement;
+      const beforePrev = translateBtnEl.previousElementSibling;
+      syncTranslateButtonPlacement();
+      if (translateBtnEl.parentElement !== beforeParent || translateBtnEl.previousElementSibling !== beforePrev) {
         refreshTranslateButton();
       }
       return true;
@@ -438,7 +541,7 @@
     logo.className = 'dsh-translate-logo';
     logo.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">' +
-      '<rect width="48" height="48" rx="13" fill="#22bd5c"/>' +
+      '<rect width="48" height="48" rx="13" fill="#ffc862"/>' +
       '<path fill="#fff" d="M12 12h24v6H30v20h-12V18h-6z"/></svg>'
     );
     logo.alt = '双语字幕';
@@ -456,17 +559,11 @@
       showModeMenu(translateBtnEl);
     });
 
-    if (fullscreen && host) {
-      fullscreen.after(translateBtnEl);
-    } else {
-      const meta = document.querySelector('ytd-watch-metadata');
-      const title = meta && (meta.querySelector('#title') || meta.querySelector('h1'));
-      const fallback = title || (meta && meta.firstElementChild);
-      if (!fallback) return false;
-      fallback.after(translateBtnEl);
-    }
     ensureModeMenu();
     ensureStageModeButton();
+    if (!syncTranslateButtonPlacement()) {
+      (document.body || document.documentElement).appendChild(translateBtnEl);
+    }
     refreshTranslateButton();
     return true;
   }
@@ -485,6 +582,12 @@
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     if (mountTimer) { clearInterval(mountTimer); mountTimer = null; }
     if (slotResizeObs) { slotResizeObs.disconnect(); slotResizeObs = null; }
+    cancelNativePlayerLayoutSync();
+    nativeLayoutSyncPending = false;
+    if (overlayOffsetObs) { overlayOffsetObs.disconnect(); overlayOffsetObs = null; }
+    overlayOffsetTarget = null;
+    overlayOffsetChrome = null;
+    if (overlayOffsetRaf) { cancelAnimationFrame(overlayOffsetRaf); overlayOffsetRaf = 0; }
     restorePageLayout();
     [translateBtnEl, modeMenuEl, engineMenuEl, stageModeBtnEl, stageEl, bottomEl, diagEl, speedPanelEl].forEach((el) => {
       if (el && el.isConnected) el.remove();
@@ -501,6 +604,8 @@
     translateBtnEl = null;
     modeMenuEl = null;
     engineMenuEl = null;
+    modeMenuProviderDescEl = null;
+    lastOverlayControlsBottom = '';
     stageModeBtnEl = null;
     stageModeIconEl = null;
     stageModeLabelEl = null;
@@ -520,13 +625,10 @@
     learnSlotEl = null;
     learnVidStage = null;
     legacyCtlEl = null;
-    legacyTimelineFillEl = null;
-    legacyTimeFloatEl = null;
-    legacyThumbEl = null;
-    legacyTitleEl = null;
+    legacyTimeEl = null;
+    legacyIdxEl = null;
     legacyPlayEl = null;
-    legacyAutoEl = null;
-    legacyRepeatEl = null;
+    legacyMuteEl = null;
     legacySpeedBtnEl = null;
     learnCtlEl = null;
     learnSidebarEl = null;
@@ -539,12 +641,8 @@
     learnNavRightEl = null;
     learnEngineProviderEl = null;
     learnEngineLangEl = null;
-    learnProgFillEl = null;
-    learnProgScrubEl = null;
     learnTimeEl = null;
     learnPlayEl = null;
-    learnAutoEl = null;
-    learnRepeatEl = null;
     learnMuteEl = null;
     learnSpeedBtnEl = null;
     learnIdxEl = null;
@@ -587,24 +685,51 @@
     b.className = cls;
     b.type = 'button';
     if (title) b.title = title;
-    b.dataset.iconKey = size + ':' + path;
-    b.appendChild(makeSvg(viewBox, size, [path]));
+    const paths = Array.isArray(path) ? path : [path];
+    b.dataset.iconKey = size + ':' + (Array.isArray(path) ? 'multi:' + paths.length : path);
+    b.appendChild(makeSvg(viewBox, size, paths));
     b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
     return b;
   }
 
-  function bindProgressScrub(barEl) {
-    const seekAt = (clientX) => {
-      const v = videoEl();
-      if (!v || !v.duration || !isFinite(v.duration)) return;
-      const r = barEl.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
-      autoPausedKey = null;
-      lastPlayIdx = -1;
-      v.currentTime = ratio * v.duration;
-      if (repeatOn) repeatIdx = Math.max(0, findActive(v.currentTime));
-    };
-    barEl.addEventListener('click', (e) => { e.stopPropagation(); seekAt(e.clientX); });
+  function buildTrancyControlBar(targetEl) {
+    const row = document.createElement('div');
+    row.className = 'dsh-tdict-controls';
+
+    const startGroup = document.createElement('div');
+    startGroup.className = 'dsh-tdict-group start';
+    const playBtn = makeCtlBtn('dsh-tdict-btn play', '0 0 24 24', 20, ICONS.play, '播放/暂停 (K)', togglePlay);
+    const prevBtn = makeCtlBtn('dsh-tdict-btn', '0 0 24 24', 20, ICONS.prev, '上一句 (←)', () => seekLearn(-1));
+    const nextBtn = makeCtlBtn('dsh-tdict-btn', '0 0 24 24', 20, ICONS.next, '下一句 (→)', () => seekLearn(1));
+    const rewindBtn = makeCtlBtn('dsh-tdict-btn', '0 0 24 24', 20, ICONS.rewind2, '后退 2 秒 (P)', () => rewindVideo(2));
+    const timeEl = document.createElement('span');
+    timeEl.className = 'dsh-tdict-progress';
+    timeEl.textContent = '00:00 / 00:00';
+    startGroup.append(playBtn, prevBtn, nextBtn, rewindBtn, timeEl);
+
+    const centerGroup = document.createElement('div');
+
+    const endGroup = document.createElement('div');
+    endGroup.className = 'dsh-tdict-group end';
+    const idxEl = document.createElement('span');
+    idxEl.className = 'dsh-tdict-progress';
+    idxEl.textContent = '0 / 0';
+    const split = document.createElement('div');
+    split.className = 'dsh-tdict-split';
+    const muteBtn = makeCtlBtn('dsh-tdict-btn', '0 0 24 24', 18, ICONS.volumeOn, '静音', toggleMute);
+    const speedBtn = document.createElement('button');
+    speedBtn.className = 'dsh-tdict-btn text';
+    speedBtn.type = 'button';
+    speedBtn.textContent = '1x';
+    speedBtn.title = '播放速度 (E/W)';
+    speedBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleSpeedPanel(); });
+    const fsBtn = makeCtlBtn('dsh-tdict-btn', '0 0 24 24', 18, ICONS.fullscreen, '全屏', toggleStageFullscreen);
+    split.append(muteBtn, speedBtn, fsBtn);
+    endGroup.append(idxEl, split);
+
+    row.append(startGroup, centerGroup, endGroup);
+    targetEl.appendChild(row);
+    return { playBtn, timeEl, idxEl, muteBtn, speedBtn };
   }
 
   function syncStageViewport() {
@@ -614,7 +739,112 @@
     root.style.setProperty('--dsh-stage-height', window.innerHeight + 'px');
   }
 
+  function captureStageLayoutSnapshot() {
+    const flexy = document.querySelector('ytd-watch-flexy');
+    stageEntrySidebarWidth = flexy ? flexy.style.getPropertyValue('--ytd-watch-flexy-sidebar-width') : null;
+    stageEntryViewportWidth = window.innerWidth || 0;
+  }
+
+  function restoreStageLayoutSnapshot() {
+    const flexy = document.querySelector('ytd-watch-flexy');
+    const sidebarVar = '--ytd-watch-flexy-sidebar-width';
+    if (
+      flexy &&
+      stageEntrySidebarWidth !== null &&
+      stageEntryViewportWidth &&
+      (window.innerWidth || 0) === stageEntryViewportWidth
+    ) {
+      if (stageEntrySidebarWidth) {
+        if (flexy.style.getPropertyValue(sidebarVar) !== stageEntrySidebarWidth) {
+          flexy.style.setProperty(sidebarVar, stageEntrySidebarWidth);
+        }
+      } else if (flexy.style.getPropertyValue(sidebarVar) !== '') {
+        flexy.style.removeProperty(sidebarVar);
+      }
+    }
+    stageEntrySidebarWidth = null;
+    stageEntryViewportWidth = 0;
+  }
+
+  function cancelNativePlayerLayoutSync() {
+    if (nativeLayoutSyncRaf) {
+      cancelAnimationFrame(nativeLayoutSyncRaf);
+      nativeLayoutSyncRaf = 0;
+    }
+    if (nativeLayoutSyncTimer) {
+      clearTimeout(nativeLayoutSyncTimer);
+      nativeLayoutSyncTimer = 0;
+    }
+  }
+
+  function fitNativeControlsWithinPlayer(forceWidth = false) {
+    const player = document.querySelector('#movie_player');
+    const controls = player && player.querySelector('.ytp-chrome-bottom');
+    if (!player || !controls) return;
+    const playerRect = player.getBoundingClientRect();
+    const controlsRect = controls.getBoundingClientRect();
+    if (playerRect.width < 1 || controlsRect.width < 1) return;
+    const stageActive = document.documentElement.classList.contains('dsh-stage-active');
+    const fullscreen = !!document.fullscreenElement || player.classList.contains('ytp-fullscreen');
+    const leftInset = Math.max(
+      0,
+      Math.min(controlsRect.left - playerRect.left, playerRect.width / 2)
+    );
+    const desiredWidth = Math.max(0, Math.floor(playerRect.width - leftInset * 2));
+    const overflow = Math.max(0, controlsRect.right - playerRect.right) +
+      Math.max(0, playerRect.left - controlsRect.left);
+    const widthMismatch = (forceWidth || stageActive || fullscreen) &&
+      Math.abs(controlsRect.width - desiredWidth) > 1;
+    if (overflow <= 1 && !widthMismatch) return;
+    if (desiredWidth < 120) return;
+    if (Math.abs(controlsRect.width - desiredWidth) > 0.5) {
+      controls.style.width = desiredWidth + 'px';
+    }
+  }
+
+  function nudgeNativePlayerLayout() {
+    nativeLayoutSyncPending = false;
+    if (document.documentElement.classList.contains('dsh-stage-active')) return;
+    const flexy = document.querySelector('ytd-watch-flexy');
+    try {
+      if (flexy && typeof flexy.onWindowResized_ === 'function') flexy.onWindowResized_();
+      if (flexy && typeof flexy.schedulePlayerSizeUpdate_ === 'function') flexy.schedulePlayerSizeUpdate_();
+    } catch (e) { /* tolerate YouTube private API changes */ }
+    try {
+      window.dispatchEvent(new Event('resize'));
+    } catch (e) { /* ignore */ }
+    fitNativeControlsWithinPlayer(true);
+  }
+
+  function scheduleNativePlayerLayoutSync() {
+    if (document.documentElement.classList.contains('dsh-stage-active')) {
+      nativeLayoutSyncPending = false;
+      return;
+    }
+    cancelNativePlayerLayoutSync();
+    nativeLayoutSyncPending = true;
+    nativeLayoutSyncRaf = requestAnimationFrame(() => {
+      nativeLayoutSyncRaf = requestAnimationFrame(() => {
+        nativeLayoutSyncRaf = 0;
+        if (nativeLayoutSyncTimer) {
+          clearTimeout(nativeLayoutSyncTimer);
+          nativeLayoutSyncTimer = 0;
+        }
+        nudgeNativePlayerLayout();
+      });
+    });
+    nativeLayoutSyncTimer = setTimeout(() => {
+      nativeLayoutSyncTimer = 0;
+      if (nativeLayoutSyncRaf) {
+        cancelAnimationFrame(nativeLayoutSyncRaf);
+        nativeLayoutSyncRaf = 0;
+      }
+      nudgeNativePlayerLayout();
+    }, 240);
+  }
+
   function scheduleStageSync() {
+    if (mode !== 'legacy') return;
     if (pendingStageSync) return;
     pendingStageSync = true;
     setTimeout(() => {
@@ -625,40 +855,22 @@
   }
 
   function syncStageControls() {
-    if (!enabled || !stageEl || !translateBtnEl || !translateBtnEl.isConnected) return;
-    const stageActive = document.documentElement.classList.contains('dsh-stage-active');
-    if (stageActive) {
-      if (translateBtnEl.parentElement !== stageEl) {
-        translateBtnEl.classList.add('in-stage');
-        stageEl.appendChild(translateBtnEl);
-        scheduleStageSync();
-      }
-    } else if (translateBtnEl.parentElement === stageEl) {
-      const fullscreen = document.querySelector('.ytp-fullscreen-button');
-      const host = fullscreen && fullscreen.parentElement;
-      translateBtnEl.classList.remove('in-stage');
-      if (host) {
-        fullscreen.after(translateBtnEl);
-      }
+    if (!enabled || !translateBtnEl || !translateBtnEl.isConnected) return;
+    const beforeParent = translateBtnEl.parentElement;
+    const beforePrev = translateBtnEl.previousElementSibling;
+    syncTranslateButtonPlacement();
+    if (translateBtnEl.parentElement !== beforeParent || translateBtnEl.previousElementSibling !== beforePrev) {
       scheduleStageSync();
     }
   }
 
   function syncVideoSlotRect() {
-    if (!enabled || !stageEl) return;
+    if (!enabled || mode !== 'legacy' || !stageEl) return;
+    mountStageInBody();
     syncStageViewport();
     const mp = document.querySelector('#movie_player');
     const slot = (mode === 'legacy') ? legacySlotEl : learnSlotEl;
     if (!mp || !slot) return;
-    const playerHost = document.querySelector('ytd-app');
-    const stageParent = stageEl.parentElement;
-    if (playerHost && stageParent) {
-      if (playerHost.parentElement !== stageParent || playerHost.nextElementSibling !== stageEl) {
-        originalScrollY = window.scrollY || 0;
-        stageParent.insertBefore(playerHost, stageEl);
-        window.scrollTo(0, originalScrollY);
-      }
-    }
     const r = slot.getBoundingClientRect();
     if (r.width < 40 || r.height < 40) return;
     const viewportWidth = window.innerWidth || document.documentElement.clientWidth;
@@ -679,6 +891,7 @@
     mp.style.top = y + 'px';
     mp.style.width = w + 'px';
     mp.style.height = h + 'px';
+    fitNativeControlsWithinPlayer(true);
   }
 
   function clearPlayerSlotRect() {
@@ -695,15 +908,10 @@
 
   function restorePageLayout() {
     const root = document.documentElement;
-    const playerHost = document.querySelector('ytd-app');
-    if (playerHost && playerHost.parentElement === root) {
-      root.removeChild(playerHost);
-      document.body.insertBefore(playerHost, document.body.firstChild);
-    }
     root.style.removeProperty('--dsh-stage-width');
     root.style.removeProperty('--dsh-stage-height');
     clearPlayerSlotRect();
-    window.scrollTo(0, originalScrollY);
+    restoreStageLayoutSnapshot();
   }
 
   function toggleStageFullscreen() {
@@ -722,8 +930,17 @@
     refreshControllers();
   }
 
+  function mountStageInBody() {
+    if (!stageEl) return;
+    const host = document.body || document.documentElement;
+    if (host && stageEl.parentElement !== host) host.appendChild(stageEl);
+  }
+
   function ensureStage() {
-    if (stageEl) return;
+    if (stageEl) {
+      mountStageInBody();
+      return;
+    }
     stageEl = document.createElement('div');
     stageEl.id = 'dsh-stage';
 
@@ -749,55 +966,12 @@
 
     legacyCtlEl = document.createElement('div');
     legacyCtlEl.className = 'dsh-legacy-controller';
-    const legTimeline = document.createElement('div');
-    legTimeline.className = 'dsh-legacy-timeline';
-    const legTrack = document.createElement('div');
-    legTrack.className = 'dsh-legacy-track';
-    legacyTimelineFillEl = document.createElement('div');
-    legacyTimelineFillEl.className = 'dsh-legacy-fill';
-    legTrack.appendChild(legacyTimelineFillEl);
-    legTimeline.appendChild(legTrack);
-    bindProgressScrub(legTimeline);
-    legacyTimeFloatEl = document.createElement('div');
-    legacyTimeFloatEl.className = 'dsh-legacy-time-float';
-    legacyTimeFloatEl.textContent = '00:00';
-    legacyCtlEl.append(legTimeline, legacyTimeFloatEl);
-
-    const legLeft = document.createElement('div');
-    legLeft.className = 'dsh-ctl-left';
-    const album = document.createElement('div');
-    album.className = 'dsh-ctl-album';
-    const cover = document.createElement('div');
-    cover.className = 'dsh-ctl-cover';
-    legacyThumbEl = document.createElement('img');
-    legacyThumbEl.alt = '';
-    cover.appendChild(legacyThumbEl);
-    legacyTitleEl = document.createElement('div');
-    legacyTitleEl.className = 'dsh-ctl-title';
-    album.append(cover, legacyTitleEl);
-    legLeft.appendChild(album);
-
-    const legMid = document.createElement('div');
-    legMid.className = 'dsh-ctl-middle';
-    legacyAutoEl = makeCtlBtn('dsh-ctl-btn first md', '0 0 24 24', 20, ICONS.autoPause, '句末暂停 (J)', toggleAutoPause);
-    const legPrev = makeCtlBtn('dsh-ctl-btn md', '0 0 24 24', 24, ICONS.prev, '上一句 (◀)', () => seekLearn(-1));
-    legacyPlayEl = makeCtlBtn('dsh-ctl-btn lg', '0 0 24 24', 22, ICONS.play, '播放/暂停 (K)', togglePlay);
-    const legNext = makeCtlBtn('dsh-ctl-btn md', '0 0 24 24', 24, ICONS.next, '下一句 (▶)', () => seekLearn(1));
-    legacyRepeatEl = makeCtlBtn('dsh-ctl-btn md', '0 0 24 24', 20, ICONS.repeat, '单句循环 (R)', toggleRepeat);
-    legMid.append(legacyAutoEl, legPrev, legacyPlayEl, legNext, legacyRepeatEl);
-
-    const legRight = document.createElement('div');
-    legRight.className = 'dsh-ctl-right';
-    const legToLearn = makeCtlBtn('dsh-ctl-btn icon-right', '0 0 24 24', 18, ICONS.learnIcon, '切换到学习模式 (M)', () => applyMode('learning'));
-    legacySpeedBtnEl = document.createElement('button');
-    legacySpeedBtnEl.className = 'dsh-ctl-btn speed';
-    legacySpeedBtnEl.type = 'button';
-    legacySpeedBtnEl.textContent = '1x';
-    legacySpeedBtnEl.title = '播放速度 (E/W)';
-    legacySpeedBtnEl.addEventListener('click', (e) => { e.stopPropagation(); toggleSpeedPanel(); });
-    const legFs = makeCtlBtn('dsh-ctl-btn icon-right', '0 0 24 24', 18, ICONS.fullscreen, '全屏', toggleStageFullscreen);
-    legRight.append(legToLearn, legacySpeedBtnEl, legFs);
-    legacyCtlEl.append(legLeft, legMid, legRight);
+    const legBar = buildTrancyControlBar(legacyCtlEl);
+    legacyPlayEl = legBar.playBtn;
+    legacyTimeEl = legBar.timeEl;
+    legacyIdxEl = legBar.idxEl;
+    legacyMuteEl = legBar.muteBtn;
+    legacySpeedBtnEl = legBar.speedBtn;
     legMain.appendChild(legacyCtlEl);
 
     const legAside = document.createElement('div');
@@ -909,53 +1083,12 @@
 
     learnCtlEl = document.createElement('div');
     learnCtlEl.id = 'dsh-learn-controller';
-    const prog = document.createElement('div');
-    prog.className = 'dsh-learn-progress';
-    const progTrack = document.createElement('div');
-    progTrack.className = 'dsh-learn-progress-track';
-    learnProgFillEl = document.createElement('div');
-    learnProgFillEl.className = 'dsh-learn-progress-fill';
-    learnProgScrubEl = document.createElement('div');
-    learnProgScrubEl.className = 'dsh-learn-progress-scrubber';
-    progTrack.append(learnProgFillEl, learnProgScrubEl);
-    prog.appendChild(progTrack);
-    bindProgressScrub(prog);
-
-    const ctlRow = document.createElement('div');
-    ctlRow.className = 'dsh-learn-ctl-row';
-    const ctlLeft = document.createElement('div');
-    ctlLeft.className = 'dsh-learn-ctl-left';
-    learnPlayEl = makeCtlBtn('dsh-ctl-btn first md', '0 0 24 24', 22, ICONS.play, '播放/暂停 (K)', togglePlay);
-    const lrnPrev = makeCtlBtn('dsh-ctl-btn first md', '0 0 24 24', 22, ICONS.prev, '上一句 (◀)', () => seekLearn(-1));
-    const lrnNext = makeCtlBtn('dsh-ctl-btn first md', '0 0 24 24', 22, ICONS.next, '下一句 (▶)', () => seekLearn(1));
-    learnAutoEl = makeCtlBtn('dsh-ctl-btn first md', '0 0 24 24', 19, ICONS.autoPause, '句末暂停 (J)', toggleAutoPause);
-    learnTimeEl = document.createElement('span');
-    learnTimeEl.className = 'dsh-learn-time';
-    learnTimeEl.textContent = '00:00 / 00:00';
-    learnRepeatEl = document.createElement('button');
-    learnRepeatEl.className = 'dsh-ab-pill';
-    learnRepeatEl.type = 'button';
-    learnRepeatEl.textContent = 'AB';
-    learnRepeatEl.title = '单句循环 (R)';
-    learnRepeatEl.addEventListener('click', (e) => { e.stopPropagation(); toggleRepeat(); });
-    ctlLeft.append(learnPlayEl, lrnPrev, lrnNext, learnAutoEl, learnTimeEl, learnRepeatEl);
-
-    const ctlRight = document.createElement('div');
-    ctlRight.className = 'dsh-learn-ctl-right';
-    learnIdxEl = document.createElement('span');
-    learnIdxEl.className = 'dsh-ctl-idx';
-    learnIdxEl.textContent = '0 / 0';
-    learnMuteEl = makeCtlBtn('dsh-ctl-btn icon-right', '0 0 24 24', 18, ICONS.volumeOn, '静音', toggleMute);
-    learnSpeedBtnEl = document.createElement('button');
-    learnSpeedBtnEl.className = 'dsh-ctl-btn speed';
-    learnSpeedBtnEl.type = 'button';
-    learnSpeedBtnEl.textContent = '1x';
-    learnSpeedBtnEl.title = '播放速度 (E/W)';
-    learnSpeedBtnEl.addEventListener('click', (e) => { e.stopPropagation(); toggleSpeedPanel(); });
-    ctlRight.append(learnIdxEl, learnMuteEl, learnSpeedBtnEl);
-
-    ctlRow.append(ctlLeft, ctlRight);
-    learnCtlEl.append(prog, ctlRow);
+    const lrnBar = buildTrancyControlBar(learnCtlEl);
+    learnPlayEl = lrnBar.playBtn;
+    learnTimeEl = lrnBar.timeEl;
+    learnIdxEl = lrnBar.idxEl;
+    learnMuteEl = lrnBar.muteBtn;
+    learnSpeedBtnEl = lrnBar.speedBtn;
     learnMain.append(learnAuraEl, learnVidWrap, learnSubAreaEl, learnCtlEl);
 
     learnSidebarEl = document.createElement('div');
@@ -985,7 +1118,7 @@
 
     stageEl.append(legacyViewEl, learningViewEl);
     ensureSpeedPanel();
-    (document.body || document.documentElement).appendChild(stageEl);
+    mountStageInBody();
 
     if (typeof ResizeObserver !== 'undefined') {
       slotResizeObs = new ResizeObserver(() => syncVideoSlotRect());
@@ -998,11 +1131,43 @@
     refreshControllers();
   }
 
+  function observeOverlayCaptionLayout(mp, chromeBottom) {
+    if (typeof ResizeObserver === 'undefined' || !mp) return;
+    if (overlayOffsetObs && overlayOffsetTarget === mp && overlayOffsetChrome === chromeBottom) return;
+    if (overlayOffsetObs) overlayOffsetObs.disconnect();
+    overlayOffsetObs = new ResizeObserver(scheduleOverlayCaptionOffsetSync);
+    overlayOffsetTarget = mp;
+    overlayOffsetChrome = chromeBottom || null;
+    overlayOffsetObs.observe(mp);
+    if (chromeBottom) overlayOffsetObs.observe(chromeBottom);
+  }
+
+  function scheduleOverlayCaptionOffsetSync() {
+    if (mode !== 'learning' || overlayOffsetRaf) return;
+    overlayOffsetRaf = requestAnimationFrame(() => {
+      overlayOffsetRaf = 0;
+      syncOverlayCaptionOffset();
+    });
+  }
+
+  function syncOverlayCaptionOffset() {
+    if (!bottomEl || !bottomEl.classList || !bottomEl.classList.contains('video-overlay')) return;
+    const mp = document.querySelector('#movie_player');
+    const chromeBottom = mp && mp.querySelector('.ytp-chrome-bottom');
+    observeOverlayCaptionLayout(mp, chromeBottom);
+    const h = chromeBottom ? chromeBottom.getBoundingClientRect().height : 0;
+    const val = h > 0 ? (Math.round(h + 12) + 'px') : '68px';
+    if (val !== lastOverlayControlsBottom) {
+      lastOverlayControlsBottom = val;
+      bottomEl.style.setProperty('--dsh-cap-controls-bottom', val);
+    }
+  }
+
   function ensureBottom() {
-    ensureStage();
     if (!bottomEl) {
       bottomEl = document.createElement('div');
       bottomEl.id = 'dsh-bottom-captions';
+      bottomEl.className = 'is-empty';
       const box = document.createElement('div');
       box.className = 'dsh-cap-box';
       bottomOrigEl = document.createElement('div');
@@ -1012,12 +1177,27 @@
       box.append(bottomOrigEl, bottomTransEl);
       bottomEl.appendChild(box);
     }
-    const targetHost = document.querySelector(`.dsh-caption-host[data-mode="${mode}"]`) || captionHostEl || legacySubAreaEl;
+    if (mode === 'learning') {
+      const mp = document.querySelector('#movie_player');
+      captionHostEl = mp || null;
+      if (mp && bottomEl.parentElement !== mp) {
+        mp.appendChild(bottomEl);
+      }
+      bottomEl.classList.add('video-overlay');
+      observeOverlayCaptionLayout(mp, mp && mp.querySelector('.ytp-chrome-bottom'));
+      syncOverlayCaptionOffset();
+      applyBottomStyles();
+      return;
+    }
+    ensureStage();
+    const targetHost = document.querySelector('.dsh-caption-host[data-mode="legacy"]') || captionHostEl || legacySubAreaEl;
     captionHostEl = targetHost;
     if (targetHost && bottomEl.parentElement !== targetHost) {
       targetHost.appendChild(bottomEl);
     }
     bottomEl.classList.remove('video-overlay');
+    bottomEl.style.removeProperty('--dsh-cap-controls-bottom');
+    lastOverlayControlsBottom = '';
     applyBottomStyles();
   }
 
@@ -1093,8 +1273,6 @@
   function refreshStageMeta() {
     if (!stageEl) return;
     const meta = getVideoMeta();
-    if (legacyTitleEl) legacyTitleEl.textContent = meta.title;
-    if (legacyThumbEl && meta.thumb && legacyThumbEl.src !== meta.thumb) legacyThumbEl.src = meta.thumb;
     if (learnNavTitleEl) learnNavTitleEl.textContent = meta.title;
     if (learnNavChannelEl) learnNavChannelEl.textContent = meta.channel;
     if (learnAuraEl && meta.thumb) learnAuraEl.style.backgroundImage = 'url("' + meta.thumb + '")';
@@ -1121,22 +1299,17 @@
     document.documentElement.classList.toggle('dsh-video-paused', !!v && v.paused);
     const cur = v && isFinite(v.currentTime) ? v.currentTime : 0;
     const dur = v && isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-    const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
     const rateLabel = (Math.round(learnRate * 100) / 100) + 'x';
+    const timeText = formatTime(cur) + ' / ' + formatTime(dur);
+    const muteIcon = (v && v.muted) ? ICONS.volumeOff : ICONS.volumeOn;
 
-    if (legacyPlayEl) setBtnIcon(legacyPlayEl, playing ? ICONS.pause : ICONS.play, 22);
-    if (learnPlayEl) setBtnIcon(learnPlayEl, playing ? ICONS.pause : ICONS.play, 22);
-    if (legacyAutoEl) legacyAutoEl.classList.toggle('active', autoPause);
-    if (learnAutoEl) learnAutoEl.classList.toggle('active', autoPause);
-    if (legacyRepeatEl) legacyRepeatEl.classList.toggle('active', repeatOn);
-    if (learnRepeatEl) learnRepeatEl.classList.toggle('active', repeatOn);
-    if (learnMuteEl) setBtnIcon(learnMuteEl, (v && v.muted) ? ICONS.volumeOff : ICONS.volumeOn, 18);
+    if (legacyPlayEl) setBtnIcon(legacyPlayEl, playing ? ICONS.pause : ICONS.play, 20);
+    if (learnPlayEl) setBtnIcon(learnPlayEl, playing ? ICONS.pause : ICONS.play, 20);
+    if (legacyMuteEl) setBtnIcon(legacyMuteEl, muteIcon, 18);
+    if (learnMuteEl) setBtnIcon(learnMuteEl, muteIcon, 18);
 
-    if (legacyTimelineFillEl) legacyTimelineFillEl.style.width = pct.toFixed(2) + '%';
-    if (legacyTimeFloatEl) legacyTimeFloatEl.textContent = formatTime(cur);
-    if (learnProgFillEl) learnProgFillEl.style.width = pct.toFixed(2) + '%';
-    if (learnProgScrubEl) learnProgScrubEl.style.left = pct.toFixed(2) + '%';
-    if (learnTimeEl) learnTimeEl.textContent = formatTime(cur) + ' / ' + formatTime(dur);
+    if (legacyTimeEl) legacyTimeEl.textContent = timeText;
+    if (learnTimeEl) learnTimeEl.textContent = timeText;
 
     if (legacySpeedBtnEl) legacySpeedBtnEl.textContent = rateLabel;
     if (learnSpeedBtnEl) learnSpeedBtnEl.textContent = rateLabel;
@@ -1149,17 +1322,12 @@
     }
   }
 
-  function toggleAutoPause() {
-    autoPause = !autoPause;
-    if (!autoPause) {
-      autoPausedKey = null;
-    } else {
-      const v = videoEl();
-      const idx = currentSentenceIndex();
-      if (v && v.paused && idx >= 0 && sentences[idx] && v.currentTime >= sentences[idx].end - 0.2) {
-        autoPausedKey = sentences[idx].key;
-      }
-    }
+  function rewindVideo(seconds) {
+    const v = videoEl();
+    if (!v || !isFinite(v.currentTime)) return;
+    autoPausedKey = null;
+    lastPlayIdx = -1;
+    v.currentTime = Math.max(0, v.currentTime - seconds);
     refreshControllers();
   }
 
@@ -1187,23 +1355,6 @@
     if (!speedPanelEl) return;
     const open = speedPanelEl.style.display !== 'none';
     speedPanelEl.style.display = open ? 'none' : 'block';
-  }
-
-  function toggleRepeat() {
-    repeatOn = !repeatOn;
-    const idx = currentSentenceIndex();
-    const v = videoEl();
-    if (repeatOn) {
-      repeatIdx = idx >= 0 ? idx : 0;
-      if (v && sentences[repeatIdx]) {
-        autoPausedKey = null;
-        v.currentTime = sentences[repeatIdx].start;
-        if (v.paused) v.play().catch(() => {});
-      }
-    } else {
-      repeatIdx = -1;
-    }
-    refreshControllers();
   }
 
   function resetWordHighlightState() {
@@ -1315,14 +1466,21 @@
   function updateBottom(idx) {
     if (!bottomEl || !sentences[idx]) return;
     const s = sentences[idx];
+    const cfg = settings || DEFAULTS;
     if (bottomOrigEl) {
+      bottomOrigEl.style.display = cfg.showOriginal === false ? 'none' : '';
       buildWords(s);
     }
     if (bottomTransEl) {
+      bottomTransEl.style.display = cfg.showTranslation === false ? 'none' : '';
       if (transCache.has(s.key)) { bottomTransEl.textContent = transCache.get(s.key); bottomTransEl.classList.remove('pending'); }
       else if (translating.has(s.key)) { bottomTransEl.textContent = '⏳ 翻译中…'; bottomTransEl.classList.add('pending'); }
       else { bottomTransEl.textContent = ''; bottomTransEl.classList.add('pending'); }
     }
+    const showOriginal = cfg.showOriginal !== false && !!String(s.text || '').trim();
+    const showTranslation = cfg.showTranslation !== false && (transCache.has(s.key) || translating.has(s.key));
+    if (bottomEl.classList) bottomEl.classList.toggle('is-empty', !showOriginal && !showTranslation);
+    if (legacyIdxEl) legacyIdxEl.textContent = (idx + 1) + ' / ' + sentences.length;
     if (learnIdxEl) learnIdxEl.textContent = (idx + 1) + ' / ' + sentences.length;
     lastRenderKey = s.key;
     refreshControllers();
@@ -1431,6 +1589,8 @@
         hideEngineMenu();
       }
     }, { passive: true });
+    window.addEventListener('resize', scheduleOverlayCaptionOffsetSync, { passive: true });
+    document.addEventListener('fullscreenchange', scheduleOverlayCaptionOffsetSync);
     // 键盘快捷键（经典模式 & 学习模式通用）
     window.addEventListener('keydown', (e) => {
       if (!enabled || mode === 'off') return;
@@ -1441,18 +1601,19 @@
       const k = e.key;
       const consume = () => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); };
       if (k === 'Escape' && !document.fullscreenElement) { consume(); applyMode('off'); }
-      else if (k === 'm' || k === 'M') { consume(); applyMode(mode === 'legacy' ? 'learning' : 'legacy'); }
-      else if (k === 'ArrowLeft') { consume(); seekLearn(-1); }
-      else if (k === 'ArrowRight') { consume(); seekLearn(1); }
-      else if (k === 'r' || k === 'R') { consume(); toggleRepeat(); }
-      else if (k === ' ' || k === 'k' || k === 'K') { consume(); togglePlay(); }
-      else if (k === 'e' || k === 'E') { consume(); changeRate(0.05); }
-      else if (k === 'w' || k === 'W') { consume(); changeRate(-0.05); }
-      else if (k === 'ArrowUp') { consume(); const v = videoEl(); if (v) v.volume = Math.min(1, v.volume + 0.05); }
-      else if (k === 'ArrowDown') { consume(); const v = videoEl(); if (v) v.volume = Math.max(0, v.volume - 0.05); }
-      else if (k === 'j' || k === 'J') { consume(); toggleAutoPause(); }
       else if (k === '=' || k === '+') { consume(); changeFontSize(1); }
       else if (k === '-' || k === '_') { consume(); changeFontSize(-1); }
+      else if (mode === 'legacy') {
+        if (k === 'm' || k === 'M') { consume(); applyMode('learning'); }
+        else if (k === 'ArrowLeft') { consume(); seekLearn(-1); }
+        else if (k === 'ArrowRight') { consume(); seekLearn(1); }
+        else if (k === 'p' || k === 'P') { consume(); rewindVideo(2); }
+        else if (k === ' ' || k === 'k' || k === 'K') { consume(); togglePlay(); }
+        else if (k === 'e' || k === 'E') { consume(); changeRate(0.05); }
+        else if (k === 'w' || k === 'W') { consume(); changeRate(-0.05); }
+        else if (k === 'ArrowUp') { consume(); const v = videoEl(); if (v) v.volume = Math.min(1, v.volume + 0.05); }
+        else if (k === 'ArrowDown') { consume(); const v = videoEl(); if (v) v.volume = Math.max(0, v.volume - 0.05); }
+      }
     }, true);
     // 等 bridge 就绪（最多 3s）再开始取字幕，避免 nudge 时 bridge 还没装好
     const t = setTimeout(() => bridgeReadyResolve(), 3000);
@@ -1501,7 +1662,8 @@
         lastActiveKey = null;
         const curIdx = Math.max(0, currentSentenceIndex());
         updateBottom(curIdx);
-        highlightActive(curIdx);
+        if (mode === 'learning') lastActiveKey = sentences[curIdx].key;
+        else highlightActive(curIdx);
       }
     } else {
       stop();
@@ -1567,6 +1729,20 @@
     updatePanelTitle();
   }
 
+  function isModeLayoutActive(targetMode) {
+    const root = document.documentElement;
+    if (!root || targetMode === 'off') return false;
+    if (targetMode === 'legacy') {
+      return root.classList.contains('dsh-stage-active') &&
+        root.classList.contains('dsh-legacy-mode') &&
+        !!stageEl &&
+        stageEl.style.display === 'flex';
+    }
+    return root.classList.contains('dsh-learning-mode') &&
+      !root.classList.contains('dsh-stage-active') &&
+      (!stageEl || stageEl.style.display === 'none');
+  }
+
   function setStageMode(targetMode) {
     const root = document.documentElement;
     if (!root) return;
@@ -1574,64 +1750,60 @@
       hideVideoChrome();
       return;
     }
+    const shouldResyncNativeLayout = nativeLayoutSyncPending;
+    cancelNativePlayerLayoutSync();
+    const wasStageActive = root.classList.contains('dsh-stage-active');
     clearPlayerSlotRect();
-    const active = targetMode === 'legacy' || targetMode === 'learning';
-    if (active) {
+    const stageActive = targetMode === 'legacy';
+    if (stageActive && !wasStageActive) captureStageLayoutSnapshot();
+    if (stageActive) {
+      nativeLayoutSyncPending = false;
       ensureStage();
       ensureModeMenu();
       ensureStageModeButton();
     }
-    root.classList.toggle('dsh-stage-active', active);
+    root.classList.toggle('dsh-stage-active', stageActive);
     root.classList.toggle('dsh-legacy-mode', targetMode === 'legacy');
     root.classList.toggle('dsh-learning-mode', targetMode === 'learning');
-    syncStageViewport();
-    if (!active) {
+    if (stageActive) syncStageViewport();
+    if (!stageActive) {
       restorePageLayout();
-      if (translateBtnEl && translateBtnEl.isConnected) {
-        const fullscreen = document.querySelector('.ytp-fullscreen-button');
-        const host = fullscreen && fullscreen.parentElement;
-        if (host) {
-          fullscreen.after(translateBtnEl);
-        }
-        translateBtnEl.classList.remove('in-stage');
-      }
+      syncTranslateButtonPlacement();
       hideModeMenu();
       hideEngineMenu();
       if (stageModeBtnEl && stageModeBtnEl.parentElement) {
         stageModeBtnEl.parentElement.removeChild(stageModeBtnEl);
       }
-      stageEl.className = '';
-      stageEl.style.display = 'none';
-      legacyViewEl.style.display = 'none';
-      learningViewEl.style.display = 'none';
+      if (stageEl) {
+        stageEl.className = '';
+        stageEl.style.display = 'none';
+      }
+      if (legacyViewEl) legacyViewEl.style.display = 'none';
+      if (learningViewEl) learningViewEl.style.display = 'none';
+      if (speedPanelEl) speedPanelEl.style.display = 'none';
       clearPlayerSlotRect();
+      if (targetMode === 'learning') {
+        ensureBottom();
+        refreshStageMeta();
+      } else if (bottomEl) {
+        bottomEl.classList.remove('video-overlay');
+        bottomEl.style.removeProperty('--dsh-cap-controls-bottom');
+        lastOverlayControlsBottom = '';
+      }
+      if (wasStageActive || shouldResyncNativeLayout) scheduleNativePlayerLayoutSync();
       return;
     }
-    if (translateBtnEl && translateBtnEl.isConnected) {
-      translateBtnEl.classList.add('in-stage');
-      if (translateBtnEl.parentElement !== stageEl) {
-        stageEl.appendChild(translateBtnEl);
-      }
-    }
+    syncTranslateButtonPlacement();
     if (stageModeBtnEl) {
-      if (targetMode === 'learning' && learnNavRightEl) {
-        const navFsEl = learnNavRightEl.querySelector('.dsh-nav-icon-btn');
-        if (navFsEl) {
-          if (stageModeBtnEl.parentElement !== learnNavRightEl || stageModeBtnEl.nextElementSibling !== navFsEl) {
-            learnNavRightEl.insertBefore(stageModeBtnEl, navFsEl);
-          }
-        } else if (stageModeBtnEl.parentElement !== learnNavRightEl) {
-          learnNavRightEl.appendChild(stageModeBtnEl);
-        }
-      } else if (stageModeBtnEl.parentElement !== stageEl) {
+      if (stageModeBtnEl.parentElement !== stageEl) {
         stageEl.appendChild(stageModeBtnEl);
       }
       syncStageModeButton();
     }
     stageEl.style.display = 'flex';
     stageEl.className = targetMode;
-    legacyViewEl.style.display = (targetMode === 'legacy') ? 'flex' : 'none';
-    learningViewEl.style.display = (targetMode === 'learning') ? 'flex' : 'none';
+    legacyViewEl.style.display = 'flex';
+    learningViewEl.style.display = 'none';
     ensureBottom();
     refreshStageMeta();
     requestAnimationFrame(syncVideoSlotRect);
@@ -1664,15 +1836,15 @@
       return;
     }
     if (mode === 'off') mode = 'legacy';
-    setStageMode(mode);
+    if (!isModeLayoutActive(mode)) setStageMode(mode);
     applyStyles();
     if (sentences.length) buildList();
-    if (bottomEl) bottomEl.style.display = 'block';
+    if (bottomEl) bottomEl.style.display = mode === 'learning' ? 'flex' : 'block';
     applyBottomStyles();
     document.documentElement.classList.add('dsh-hide-native-cc');
     refreshTranslateButton();
     if (!rafId) rafId = requestAnimationFrame(loop);
-    scheduleStageSync();
+    if (mode === 'legacy') scheduleStageSync();
   }
 
   function stop() {
@@ -1710,9 +1882,19 @@
     return v ? v.currentTime : -1;
   }
 
+  function clearListContent() {
+    for (const container of [listEl, learnListEl]) {
+      if (!container) continue;
+      while (container.firstChild) container.removeChild(container.firstChild);
+    }
+    itemEls = [];
+    if (learnTabCountEl) learnTabCountEl.textContent = '0';
+  }
+
   // 构建右侧列表（所有句子：原文 + 译文）
   function buildList() {
-    const container = (mode === 'learning') ? learnListEl : listEl;
+    if (mode === 'learning') return;
+    const container = listEl;
     if (!container) return;
     // 用 replaceChildren 清空（避免 innerHTML 被 Trusted Types 拦截）
     while (container.firstChild) container.removeChild(container.firstChild);
@@ -1827,6 +2009,13 @@
     const v = videoEl();
     if (!v) { return; }
     refreshControllers();
+    if (mode === 'learning') {
+      const mp = document.querySelector('#movie_player');
+      if (mp && (!bottomEl || !bottomEl.isConnected || !bottomEl.classList.contains('video-overlay') || bottomEl.parentElement !== mp)) {
+        ensureBottom();
+        if (bottomEl) bottomEl.style.display = 'flex';
+      }
+    }
     if (!sentences.length || !bottomEl) { return; }
     const t = v.currentTime;
 
@@ -1895,7 +2084,8 @@
 
     // 右侧面板高亮当前句 + 滚动跟随（经典模式 & 学习模式均同步）
     if (s.key !== lastActiveKey) {
-      highlightActive(idx);
+      if (mode === 'learning') lastActiveKey = s.key;
+      else highlightActive(idx);
     }
     const near = Math.min(idx + 4, sentences.length);
     for (let i = Math.max(0, idx - 1); i < near; i++) updateItemTranslation(i);
@@ -1978,6 +2168,7 @@
 
   function clearBottomCaption() {
     if (!bottomEl) return;
+    if (bottomEl.classList) bottomEl.classList.add('is-empty');
     if (lastRenderKey === null && bottomOrigEl && !bottomOrigEl.textContent && bottomTransEl && !bottomTransEl.textContent) return;
     if (bottomOrigEl) bottomOrigEl.textContent = '';
     if (bottomTransEl) {
@@ -2051,7 +2242,8 @@
   }
 
   function getVisibleSentenceRange(lookahead = 5) {
-    const scrollBox = (mode === 'learning') ? learnListEl : listEl;
+    if (mode === 'learning') return null;
+    const scrollBox = listEl;
     if (!scrollBox || !itemEls || !itemEls.length) return null;
     const boxRect = scrollBox.getBoundingClientRect();
     if (!boxRect || boxRect.height <= 0) return null;
@@ -2310,6 +2502,8 @@
     currentVideoId = id;
     cues = [];
     sentences = [];
+    clearBottomCaption();
+    clearListContent();
     lastActiveKey = null;
     lastRenderKey = null;
     autoPausedKey = null;
