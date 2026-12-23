@@ -4,62 +4,180 @@
   <meta charset="UTF-8">
   <title>双语字幕翻译</title>
   <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="key-modal.css">
 </head>
 <body>
   <div class="wrap">
-    <div class="row switch-row">
-      <span class="label">双语字幕翻译</span>
-      <label class="switch">
-        <input type="checkbox" id="toggle">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div class="brand-text">
+          <h1 class="brand-title">双语字幕翻译</h1>
+          <div class="status-pill" id="status" role="status" aria-live="polite">正在读取设置…</div>
+        </div>
+      </div>
+      <label class="switch" title="启用或关闭双语字幕">
+        <input type="checkbox" id="toggle" aria-label="双语字幕翻译">
         <span class="slider"></span>
       </label>
-    </div>
+    </header>
 
-    <div class="row switch-row">
-      <span class="label">X 长文自动翻译</span>
-      <label class="switch">
-        <input type="checkbox" id="xArticleAuto">
-        <span class="slider"></span>
-      </label>
-    </div>
+    <nav class="tabs" role="tablist" aria-label="快捷面板切换">
+      <button type="button" class="tab is-active" id="tabGeneral" role="tab" aria-selected="true" aria-controls="panelGeneral">常规</button>
+      <button type="button" class="tab" id="tabDisplay" role="tab" aria-selected="false" aria-controls="panelDisplay" tabindex="-1">字幕显示</button>
+    </nav>
 
-    <div class="status" id="status">正在读取设置…</div>
+    <main class="panels">
+      <section class="panel is-active" id="panelGeneral" role="tabpanel" aria-labelledby="tabGeneral">
+        <div class="card">
+          <div class="row">
+            <label class="label" for="provider">翻译引擎</label>
+            <select id="provider">
+              <option value="deepseek">DeepSeek（需 Key）</option>
+              <option value="openai">OpenAI（需 Key）</option>
+              <option value="google">Google 翻译（免费）</option>
+              <option value="custom">自定义 (OpenAI 兼容)</option>
+            </select>
+          </div>
 
-    <div class="row">
-      <label class="label" for="provider">翻译引擎</label>
-      <select id="provider">
-        <option value="deepseek">DeepSeek</option>
-        <option value="openai">OpenAI</option>
-        <option value="google">Google 翻译（免费）</option>
-        <option value="custom">自定义 (OpenAI 兼容)</option>
-      </select>
-    </div>
+          <div class="row key-bar-row">
+            <div id="providerKeyBar" class="provider-key-bar"></div>
+          </div>
 
-    <div class="row">
-      <label class="label" for="apiKey">API Key</label>
-      <input type="password" id="apiKey" placeholder="sk-...">
-    </div>
+          <div class="grid-2">
+            <div class="row">
+              <label class="label" for="targetLang">目标语言</label>
+              <select id="targetLang"></select>
+            </div>
 
-    <div class="row">
-      <label class="label" for="targetLang">目标语言</label>
-      <select id="targetLang"></select>
-    </div>
+            <div class="row">
+              <label class="label" for="mode">显示模式</label>
+              <select id="mode">
+                <option value="legacy">经典模式</option>
+                <option value="learning">学习模式</option>
+                <option value="off">关闭</option>
+              </select>
+            </div>
+          </div>
+        </div>
 
-    <div class="row">
-      <label class="label" for="mode">显示模式</label>
-      <select id="mode">
-        <option value="legacy">经典模式（底部字幕）</option>
-        <option value="learning">学习模式（逐句）</option>
-        <option value="off">关闭</option>
-      </select>
-    </div>
+        <div class="card card-compact">
+          <div class="switch-row">
+            <div class="switch-label-group">
+              <span class="row-title">X 长文自动翻译</span>
+              <span class="row-sub">打开长文页面时自动逐段译出</span>
+            </div>
+            <label class="switch switch-sm">
+              <input type="checkbox" id="xArticleAuto" aria-label="X 长文自动翻译">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
 
-    <div class="btns">
-      <button id="save">保存</button>
-      <button id="openOptions" class="ghost">完整设置</button>
-    </div>
+        <button type="button" class="display-shortcut" id="openDisplayTab">
+          <div class="display-shortcut-copy">
+            <span class="row-title">字幕显示与外观</span>
+            <span class="row-sub" id="displaySummary">双语 · 21px · 不透明度 97%</span>
+          </div>
+          <span class="display-shortcut-cta">调整 ›</span>
+        </button>
+      </section>
+
+      <section class="panel" id="panelDisplay" role="tabpanel" aria-labelledby="tabDisplay" hidden>
+        <div class="preview-stage" aria-label="字幕实时预览">
+          <div class="preview-viewport" id="previewViewport">
+            <div class="preview-caption-box" id="previewBox">
+              <div class="preview-orig" id="previewOrig">Building a RAG pipeline with an LLM</div>
+              <div class="preview-trans" id="previewTrans">用 LLM 构建 RAG 流水线</div>
+            </div>
+            <div class="preview-player-bar" aria-hidden="true">
+              <span class="preview-scrubber"></span>
+            </div>
+          </div>
+          <div class="preview-hint">实时预览 · 调整即时生效，无需刷新视频</div>
+        </div>
+
+        <div class="toggle-grid">
+          <label class="toggle-chip" for="showOriginal">
+            <span class="toggle-chip-label">显示原文</span>
+            <span class="switch switch-sm">
+              <input type="checkbox" id="showOriginal">
+              <span class="slider"></span>
+            </span>
+          </label>
+          <label class="toggle-chip" for="showTranslation">
+            <span class="toggle-chip-label">显示译文</span>
+            <span class="switch switch-sm">
+              <input type="checkbox" id="showTranslation">
+              <span class="slider"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="card card-display">
+          <div class="control-group">
+            <div class="control-head">
+              <label class="label" for="fontSize">字号</label>
+              <span class="value-badge" id="fontSizeVal">21px</span>
+            </div>
+            <input type="range" id="fontSize" min="14" max="36" step="1">
+          </div>
+
+          <div class="control-group">
+            <div class="control-head">
+              <label class="label" for="backgroundOpacity">背景不透明度</label>
+              <span class="value-badge" id="backgroundOpacityVal">97%</span>
+            </div>
+            <input type="range" id="backgroundOpacity" min="0" max="100" step="1">
+          </div>
+
+          <div class="control-group">
+            <div class="control-head">
+              <label class="label" for="bottomOffset">距底部偏移</label>
+              <div class="num-unit">
+                <input type="number" id="bottomOffset" min="0" max="200" step="1">
+                <span>px</span>
+              </div>
+            </div>
+            <input type="range" id="bottomOffsetRange" min="0" max="200" step="1" aria-label="距底部偏移滑块">
+          </div>
+        </div>
+
+        <div class="color-grid">
+          <label class="color-card" for="originalColor">
+            <span class="color-card-meta">
+              <span class="color-card-label">原文颜色</span>
+              <span class="color-card-hex" id="originalColorHex">#E8E8E8</span>
+            </span>
+            <span class="color-swatch-wrap">
+              <input type="color" id="originalColor" aria-label="原文颜色">
+            </span>
+          </label>
+          <label class="color-card" for="translationColor">
+            <span class="color-card-meta">
+              <span class="color-card-label">译文颜色</span>
+              <span class="color-card-hex" id="translationColorHex">#9A9A9A</span>
+            </span>
+            <span class="color-swatch-wrap">
+              <input type="color" id="translationColor" aria-label="译文颜色">
+            </span>
+          </label>
+        </div>
+
+        <div class="display-meta-row">
+          <span class="display-hint">颜色与透明度会同步到当前视频</span>
+          <button type="button" class="link-btn" id="resetDisplay">恢复默认</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="btns">
+      <button type="button" id="save" class="primary">保存</button>
+      <button type="button" id="openOptions" class="ghost">完整设置</button>
+    </footer>
   </div>
   <script src="common.js"></script>
+  <script src="key-modal.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -30,6 +30,11 @@
   let translationGen = 0;
   const MAX_INFLIGHT_TRANSLATIONS = 4;
   const MAX_SENTENCE_RETRIES = 3;
+  const MAX_INFLIGHT_BATCHES = 2;
+  const URGENT_BATCH_SIZE = 4;
+  const BATCH_MAX_CHARS = 2000;
+  const BATCH_CONTEXT_WINDOW = 3;
+  let inflightBatches = 0;
   let acquiring = false;
   let lastTranslateError = '';
 
@@ -47,6 +52,10 @@
   let learnAuraEl = null, learnNavTitleEl = null, learnNavChannelEl = null, learnEngineEl = null;
   let learnNavRightEl = null, learnEngineProviderEl = null, learnEngineLangEl = null, engineMenuEl = null;
   let modeMenuProviderDescEl = null, lastOverlayControlsBottom = '';
+  let modeMenuDisplayDescEl = null, displayMenuEl = null, displayMenuControls = null;
+  let displayMenuSaveTimer = 0, lastLocalDisplayMenuEditAt = 0, applyingLocalDisplayMenu = false;
+  let lastModeMenuAnchor = null;
+  let keyPromptEl = null, keyPromptTitleEl = null, keyPromptBadgeEl = null, keyPromptDescEl = null, keyPromptProvider = '', keyPromptPrevFocus = null;
   let learnTimeEl = null;
   let learnPlayEl = null, learnMuteEl = null;
   let learnSpeedBtnEl = null, learnIdxEl = null;
@@ -125,7 +134,10 @@
     volumeOff: 'M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z',
     modeSwitch: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h10V7H4zm12 0v10h4V7h-4z',
     learnIcon: 'M12 3L1 9l4 2.18v6L12 21l7-3.82v-6l2-1.09V17h2V9L12 3zm6.82 6L12 12.72 5.18 9 12 5.28 18.82 9zM17 15.99l-5 2.73-5-2.73v-3.72L12 15l5-2.73v3.72z',
-    chevronDown: 'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z'
+    chevronDown: 'M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z',
+    displaySliders: 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
+    translateEngine: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm6.93 9h-3.17a15.3 15.3 0 0 0-1.38-5.01A8.03 8.03 0 0 1 18.93 11zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2 0 .68.06 1.34.14 2H4.26zm.82 2h3.17a15.3 15.3 0 0 0 1.38 5.01A8.03 8.03 0 0 1 5.08 16zm3.17-8H5.08a8.03 8.03 0 0 1 4.55-5.01A15.3 15.3 0 0 0 8.25 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2 0-.68.07-1.35.16-2h4.68c.09.65.16 1.32.16 2 0 .68-.07 1.34-.16 2zm.04 7.01A15.3 15.3 0 0 0 15.76 16h3.17a8.03 8.03 0 0 1-4.55 5.01zM16.36 14c.08-.66.14-1.32.14-2 0-.68-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z',
+    check: 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z'
   };
 
   /* ---------------- 诊断状态条 ---------------- */
@@ -187,6 +199,27 @@
     }
   }
 
+  function hideDisplayMenu() {
+    if (displayMenuEl) displayMenuEl.style.display = 'none';
+    if (stageModeBtnEl && (!modeMenuEl || modeMenuEl.style.display === 'none')) {
+      stageModeBtnEl.classList.remove('is-open');
+      stageModeBtnEl.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function refreshModeMenuDisplay() {
+    if (!modeMenuDisplayDescEl) return;
+    const s = settings || DEFAULTS;
+    const showOrig = s.showOriginal !== false;
+    const showTrans = s.showTranslation !== false;
+    const fontSize = Math.round(clampDisplayNumber(s.fontSize, 14, 36, DEFAULTS.fontSize));
+    const pct = Math.round(clampDisplayNumber(s.backgroundOpacity, 0, 1, DEFAULTS.backgroundOpacity) * 100);
+    const labelMode = (showOrig && showTrans)
+      ? '双语'
+      : (showOrig ? '仅原文' : (showTrans ? '仅译文' : '已隐藏'));
+    modeMenuDisplayDescEl.textContent = labelMode + ' · ' + fontSize + 'px · 不透明度 ' + pct + '%';
+  }
+
   function refreshModeMenuProvider() {
     if (!modeMenuProviderDescEl) return;
     const s = settings || DEFAULTS;
@@ -198,33 +231,207 @@
 
   function refreshEngineMenu() {
     if (engineMenuEl) {
-      const curProvider = (settings && settings.provider) || DEFAULTS.provider;
+      const s = settings || DEFAULTS;
+      const curProvider = s.provider || DEFAULTS.provider;
       engineMenuEl.querySelectorAll('.dsh-menu-item').forEach((it) => {
-        it.classList.toggle('on', it.dataset.provider === curProvider);
+        const pKey = it.dataset.provider;
+        it.classList.toggle('on', pKey === curProvider);
+        const badge = it.querySelector('.dsh-engine-item-badge');
+        if (badge && pKey) {
+          if (!isPaidProvider(pKey)) {
+            badge.textContent = '免费';
+            badge.className = 'dsh-engine-item-badge is-free';
+          } else if (hasProviderKey(s, pKey) && (pKey !== 'custom' || Boolean(s.customBaseUrl) || (s.provider === 'custom' && s.baseUrl && !isPresetBaseUrl(s.baseUrl)))) {
+            badge.textContent = '已配置';
+            badge.className = 'dsh-engine-item-badge is-ok';
+          } else {
+            badge.textContent = '需 Key';
+            badge.className = 'dsh-engine-item-badge is-need-key';
+          }
+        }
       });
     }
     refreshModeMenuProvider();
   }
 
+  function hideKeyPromptModal() {
+    if (!keyPromptEl) return;
+    const wasOpen = keyPromptEl.classList.contains('is-open');
+    keyPromptEl.classList.remove('is-open');
+    keyPromptEl.setAttribute('aria-hidden', 'true');
+    keyPromptProvider = '';
+    if (wasOpen && keyPromptPrevFocus && typeof keyPromptPrevFocus.focus === 'function') {
+      try { keyPromptPrevFocus.focus(); } catch (e) { /* ignore */ }
+    }
+    keyPromptPrevFocus = null;
+  }
+
+  function ensureKeyPromptModal() {
+    if (keyPromptEl) return;
+    keyPromptEl = document.createElement('div');
+    keyPromptEl.className = 'dsh-key-prompt-backdrop';
+    keyPromptEl.setAttribute('role', 'presentation');
+    keyPromptEl.setAttribute('aria-hidden', 'true');
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick'].forEach((evName) => {
+      keyPromptEl.addEventListener(evName, (e) => e.stopPropagation());
+    });
+    keyPromptEl.addEventListener('click', (e) => {
+      if (e.target === keyPromptEl) {
+        e.stopPropagation();
+        hideKeyPromptModal();
+      }
+    });
+
+    const dialog = document.createElement('div');
+    dialog.className = 'dsh-key-prompt-dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'dsh-key-prompt-title');
+
+    const head = document.createElement('div');
+    head.className = 'dsh-key-prompt-head';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'dsh-key-prompt-title-wrap';
+    const dot = document.createElement('span');
+    dot.className = 'dsh-key-prompt-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    keyPromptTitleEl = document.createElement('h3');
+    keyPromptTitleEl.id = 'dsh-key-prompt-title';
+    keyPromptTitleEl.className = 'dsh-key-prompt-title';
+    keyPromptBadgeEl = document.createElement('span');
+    keyPromptBadgeEl.className = 'dsh-key-prompt-badge';
+    titleWrap.append(dot, keyPromptTitleEl, keyPromptBadgeEl);
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'dsh-key-prompt-close';
+    closeBtn.setAttribute('aria-label', '关闭提示');
+    closeBtn.appendChild(makeSvg('0 0 24 24', 16, [ICONS.close]));
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideKeyPromptModal();
+    });
+    head.append(titleWrap, closeBtn);
+
+    keyPromptDescEl = document.createElement('p');
+    keyPromptDescEl.className = 'dsh-key-prompt-desc';
+
+    const note = document.createElement('div');
+    note.className = 'dsh-key-prompt-note';
+    note.textContent = '保存后当前页面自动同步生效，密钥绝不暴露给网页。';
+
+    const actions = document.createElement('div');
+    actions.className = 'dsh-key-prompt-actions';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'dsh-key-prompt-btn is-ghost';
+    cancelBtn.textContent = '暂不切换';
+    cancelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideKeyPromptModal();
+    });
+
+    const goBtn = document.createElement('button');
+    goBtn.type = 'button';
+    goBtn.className = 'dsh-key-prompt-btn is-primary';
+    goBtn.textContent = '前往填写 Key';
+    goBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const targetProvider = keyPromptProvider;
+      const cleanLabel = getProviderShortLabel(targetProvider);
+      hideKeyPromptModal();
+      try {
+        const resp = await chrome.runtime.sendMessage({ type: 'OPEN_KEY_SETUP', provider: targetProvider });
+        if (resp && resp.ok) {
+          diag('已打开设置页，请填写 ' + cleanLabel + ' API Key');
+        } else {
+          diag('无法自动打开设置页，请点击浏览器工具栏扩展图标配置 ' + cleanLabel + ' API Key');
+        }
+      } catch (err) {
+        diag('无法自动打开设置页，请点击浏览器工具栏扩展图标配置 ' + cleanLabel + ' API Key');
+      }
+    });
+
+    actions.append(cancelBtn, goBtn);
+    dialog.append(head, keyPromptDescEl, note, actions);
+    keyPromptEl.appendChild(dialog);
+    (document.body || document.documentElement).appendChild(keyPromptEl);
+  }
+
+  function showKeyPromptModal(providerKey) {
+    ensureKeyPromptModal();
+    if (!keyPromptEl) return;
+    const preset = PROVIDERS[providerKey] || {};
+    const cleanLabel = getProviderShortLabel(providerKey);
+    keyPromptProvider = providerKey;
+    keyPromptPrevFocus = document.activeElement;
+    keyPromptTitleEl.textContent = '配置 ' + cleanLabel + ' API Key';
+    keyPromptBadgeEl.textContent = preset.billingTag || '需 Key';
+    keyPromptDescEl.textContent = cleanLabel + (providerKey === 'custom'
+      ? ' 需要配置接口地址与 API Key。出于安全考虑，请前往扩展设置页完成填写。'
+      : ' 为收费翻译接口，需要填入 API Key 后启用。出于安全考虑，请前往扩展设置页完成填写。');
+    keyPromptEl.setAttribute('aria-hidden', 'false');
+    keyPromptEl.classList.add('is-open');
+    const primaryBtn = keyPromptEl.querySelector('.dsh-key-prompt-btn.is-primary');
+    if (primaryBtn) primaryBtn.focus();
+  }
+
+  async function openKeySetupPage(providerKey) {
+    const cleanLabel = getProviderShortLabel(providerKey);
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'OPEN_KEY_SETUP', provider: providerKey });
+      if (resp && resp.ok) {
+        diag('已打开设置页，请填写 ' + cleanLabel + ' API Key');
+      } else {
+        const reason = resp && resp.error ? '（' + resp.error + '）' : '';
+        diag('无法自动打开设置页' + reason + '，请点击浏览器工具栏扩展图标配置 ' + cleanLabel + ' API Key', true);
+      }
+    } catch (err) {
+      const reason = err && err.message ? '（' + err.message + '）' : '';
+      diag('无法自动打开设置页' + reason + '，请点击浏览器工具栏扩展图标配置 ' + cleanLabel + ' API Key', true);
+    }
+  }
+
   async function applyProvider(providerKey) {
     hideEngineMenu();
     if (!VALID_PROVIDERS.includes(providerKey)) return;
-    const curProvider = (settings && settings.provider) || DEFAULTS.provider;
-    if (providerKey === curProvider) return;
-    const preset = PROVIDERS[providerKey];
-    const patch = (providerKey !== 'custom' && preset)
-      ? { provider: providerKey, baseUrl: preset.baseUrl, model: preset.model }
-      : { provider: 'custom' };
-    const saved = await saveSettings(patch);
-    applySettingsUpdate(saved);
-    const cleanLabel = ((preset && preset.label) || providerKey).replace(/（.*）/, '');
-    if (providerKey !== 'google' && !toPublicSettings(saved).hasApiKey) {
-      diag('已切换至 ' + cleanLabel + '，请在插件设置中填写 API Key');
-    } else if (providerKey === 'custom' && !saved.baseUrl) {
-      diag('已切换至 ' + cleanLabel + '，请在插件设置中填写 API Base URL');
-    } else {
-      diag('已切换翻译接口为 ' + cleanLabel);
+    const curSettings = settings || DEFAULTS;
+    const curProvider = curSettings.provider || DEFAULTS.provider;
+    const cleanLabel = getProviderShortLabel(providerKey);
+    const needsCustomUrl = providerKey === 'custom' &&
+      !normalizeEndpointOrigin(curSettings.customBaseUrl || (curProvider === 'custom' ? curSettings.baseUrl : ''));
+    if (isPaidProvider(providerKey)) {
+      if (!hasProviderKey(curSettings, providerKey) || needsCustomUrl) {
+        await openKeySetupPage(providerKey);
+        return;
+      }
+      if (providerKey === 'custom' && curProvider === 'custom' && (!curSettings.baseUrl || isPresetBaseUrl(curSettings.baseUrl))) {
+        await openKeySetupPage(providerKey);
+        return;
+      }
+      if (providerKey !== curProvider) {
+        const preset = PROVIDERS[providerKey];
+        const patch = (providerKey !== 'custom' && preset)
+          ? { provider: providerKey, baseUrl: preset.baseUrl, model: preset.model }
+          : { provider: 'custom' };
+        const saved = await saveSettings(patch);
+        const pub = toPublicSettings(saved);
+        applySettingsUpdate(pub);
+      }
+      await openKeySetupPage(providerKey);
+      return;
     }
+    if (providerKey === curProvider) {
+      diag('当前已使用 Google 翻译');
+      return;
+    }
+    const preset = PROVIDERS[providerKey];
+    const patch = preset
+      ? { provider: providerKey, baseUrl: preset.baseUrl, model: preset.model }
+      : { provider: providerKey };
+    const saved = await saveSettings(patch);
+    const pub = toPublicSettings(saved);
+    applySettingsUpdate(pub);
+    diag('已切换翻译接口为 ' + cleanLabel);
   }
 
   function ensureEngineMenu() {
@@ -240,7 +447,7 @@
       google: '免费，无需 API Key',
       deepseek: 'deepseek-chat',
       openai: 'gpt-4o-mini',
-      custom: 'OpenAI 兼容接口（需在设置中配置）'
+      custom: 'OpenAI 兼容接口'
     };
     VALID_PROVIDERS.forEach((pKey) => {
       const preset = PROVIDERS[pKey];
@@ -250,9 +457,12 @@
       item.className = 'dsh-menu-item dsh-engine-item';
       item.setAttribute('role', 'menuitem');
       item.dataset.provider = pKey;
+      const dotSlot = document.createElement('span');
+      dotSlot.className = 'dsh-engine-item-dot-slot';
+      dotSlot.setAttribute('aria-hidden', 'true');
       const dot = document.createElement('span');
       dot.className = 'dsh-engine-item-dot';
-      dot.setAttribute('aria-hidden', 'true');
+      dotSlot.appendChild(dot);
       const txt = document.createElement('div');
       txt.className = 'dsh-menu-item-text';
       const tEl = document.createElement('div');
@@ -266,7 +476,9 @@
         dEl.textContent = desc;
         txt.appendChild(dEl);
       }
-      item.append(dot, txt);
+      const badge = document.createElement('span');
+      badge.className = 'dsh-engine-item-badge';
+      item.append(dotSlot, txt, badge);
       item.addEventListener('click', (e) => {
         e.stopPropagation();
         applyProvider(pKey).catch((err) => {
@@ -284,6 +496,7 @@
     if (!engineMenuEl || !anchor) return;
     const r = anchor.getBoundingClientRect();
     hideModeMenu();
+    hideDisplayMenu();
     refreshEngineMenu();
     engineMenuEl.style.visibility = 'hidden';
     engineMenuEl.style.display = 'block';
@@ -315,6 +528,7 @@
       it.classList.toggle('on', it.dataset.mode === mode);
     });
     refreshModeMenuProvider();
+    refreshModeMenuDisplay();
   }
 
   function applyMode(m) {
@@ -326,6 +540,7 @@
     settings = Object.assign({}, settings || {}, { mode: m, enabled });
     saveSettings({ mode: m, enabled });
     hideModeMenu();
+    hideDisplayMenu();
     if (speedPanelEl) speedPanelEl.style.display = 'none';
     if (!isVideoPage()) {
       hideVideoChrome();
@@ -358,13 +573,27 @@
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick'].forEach((evName) => {
       modeMenuEl.addEventListener(evName, (e) => e.stopPropagation());
     });
+    const head = document.createElement('div');
+    head.className = 'dsh-mode-menu-head';
+    const brandDot = document.createElement('span');
+    brandDot.className = 'dsh-mode-menu-brand-dot';
+    brandDot.setAttribute('aria-hidden', 'true');
+    const headTitle = document.createElement('span');
+    headTitle.className = 'dsh-mode-menu-title';
+    headTitle.textContent = '双语字幕';
+    const headVer = document.createElement('span');
+    headVer.className = 'dsh-mode-menu-badge';
+    headVer.textContent = '快捷菜单';
+    head.append(brandDot, headTitle, headVer);
+    modeMenuEl.appendChild(head);
     const mk = (title, desc, m, iconPath) => {
-      const d = document.createElement('div');
+      const d = document.createElement('button');
+      d.type = 'button';
       d.className = 'dsh-menu-item';
       d.dataset.mode = m;
       const ic = document.createElement('div');
       ic.className = 'dsh-menu-item-icon';
-      ic.appendChild(makeSvg('0 0 24 24', 18, [iconPath]));
+      ic.appendChild(makeSvg('0 0 24 24', 16, [iconPath]));
       const txt = document.createElement('div');
       txt.className = 'dsh-menu-item-text';
       const tEl = document.createElement('div');
@@ -377,7 +606,13 @@
         dEl.textContent = desc;
         txt.appendChild(dEl);
       }
-      d.append(ic, txt);
+      const tail = document.createElement('span');
+      tail.className = 'dsh-menu-item-check';
+      tail.setAttribute('aria-hidden', 'true');
+      if (m !== 'off') {
+        tail.appendChild(makeSvg('0 0 24 24', 14, [ICONS.check]));
+      }
+      d.append(ic, txt, tail);
       d.addEventListener('click', (e) => { e.stopPropagation(); applyMode(m); });
       modeMenuEl.appendChild(d);
     };
@@ -389,9 +624,9 @@
     const providerRow = document.createElement('button');
     providerRow.type = 'button';
     providerRow.className = 'dsh-menu-item dsh-menu-provider-row';
-    const pDot = document.createElement('span');
-    pDot.className = 'dsh-engine-item-dot';
-    pDot.setAttribute('aria-hidden', 'true');
+    const pIcon = document.createElement('div');
+    pIcon.className = 'dsh-menu-item-icon';
+    pIcon.appendChild(makeSvg('0 0 24 24', 16, [ICONS.translateEngine]));
     const pTxt = document.createElement('div');
     pTxt.className = 'dsh-menu-item-text';
     const pTitle = document.createElement('div');
@@ -404,13 +639,38 @@
     pChev.className = 'dsh-menu-provider-chevron';
     pChev.setAttribute('aria-hidden', 'true');
     pChev.appendChild(makeSvg('0 0 24 24', 14, [ICONS.chevronDown]));
-    providerRow.append(pDot, pTxt, pChev);
+    providerRow.append(pIcon, pTxt, pChev);
     providerRow.addEventListener('click', (e) => {
       e.stopPropagation();
       showEngineMenu(providerRow);
     });
     modeMenuEl.appendChild(providerRow);
     refreshModeMenuProvider();
+    const displayRow = document.createElement('button');
+    displayRow.type = 'button';
+    displayRow.className = 'dsh-menu-item dsh-menu-display-row';
+    const dIcon = document.createElement('div');
+    dIcon.className = 'dsh-menu-item-icon';
+    dIcon.appendChild(makeSvg('0 0 24 24', 16, [ICONS.displaySliders]));
+    const dTxt = document.createElement('div');
+    dTxt.className = 'dsh-menu-item-text';
+    const dTitle = document.createElement('div');
+    dTitle.className = 'dsh-menu-item-title';
+    dTitle.textContent = '字幕显示';
+    modeMenuDisplayDescEl = document.createElement('div');
+    modeMenuDisplayDescEl.className = 'dsh-menu-item-desc';
+    dTxt.append(dTitle, modeMenuDisplayDescEl);
+    const dChev = document.createElement('span');
+    dChev.className = 'dsh-menu-display-chevron';
+    dChev.setAttribute('aria-hidden', 'true');
+    dChev.appendChild(makeSvg('0 0 24 24', 14, [ICONS.chevronDown]));
+    displayRow.append(dIcon, dTxt, dChev);
+    displayRow.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showDisplayMenu(displayRow);
+    });
+    modeMenuEl.appendChild(displayRow);
+    refreshModeMenuDisplay();
     const sep2 = document.createElement('div');
     sep2.className = 'dsh-menu-sep';
     modeMenuEl.appendChild(sep2);
@@ -421,8 +681,11 @@
   function showModeMenu(anchor) {
     if (!modeMenuEl) ensureModeMenu();
     if (!modeMenuEl || !anchor) return;
+    lastModeMenuAnchor = anchor;
     hideEngineMenu();
+    hideDisplayMenu();
     refreshModeMenuProvider();
+    refreshModeMenuDisplay();
     const r = anchor.getBoundingClientRect();
     modeMenuEl.style.visibility = 'hidden';
     modeMenuEl.style.display = 'block';
@@ -440,6 +703,352 @@
     if (stageModeBtnEl) {
       stageModeBtnEl.classList.toggle('is-open', openedByStage);
       stageModeBtnEl.setAttribute('aria-expanded', openedByStage ? 'true' : 'false');
+    }
+  }
+
+  function syncDisplayMenuFromSettings(force) {
+    refreshModeMenuDisplay();
+    if (!displayMenuControls) return;
+    if (applyingLocalDisplayMenu) return;
+    if (!force && Date.now() - lastLocalDisplayMenuEditAt < 400) return;
+    const s = settings || DEFAULTS;
+    const fontSize = Math.round(clampDisplayNumber(s.fontSize, 14, 36, DEFAULTS.fontSize));
+    const opacityPct = Math.round(clampDisplayNumber(s.backgroundOpacity, 0, 1, DEFAULTS.backgroundOpacity) * 100);
+    const bottomOffset = Math.round(clampDisplayNumber(s.bottomOffset, 0, 200, DEFAULTS.bottomOffset));
+    const origColor = normalizeDisplayColor(s.originalColor, DEFAULTS.originalColor);
+    const transColor = normalizeDisplayColor(s.translationColor, DEFAULTS.translationColor);
+    const c = displayMenuControls;
+    c.showOriginalEl.checked = s.showOriginal !== false;
+    c.showTranslationEl.checked = s.showTranslation !== false;
+    c.fontSizeRangeEl.value = String(fontSize);
+    c.fontSizeBadgeEl.textContent = fontSize + 'px';
+    c.bgOpacityRangeEl.value = String(opacityPct);
+    c.bgOpacityBadgeEl.textContent = opacityPct + '%';
+    if (force || document.activeElement !== c.bottomOffsetNumEl) {
+      c.bottomOffsetNumEl.value = String(bottomOffset);
+    }
+    c.bottomOffsetRangeEl.value = String(bottomOffset);
+    c.origColorInputEl.value = origColor;
+    c.origColorHexEl.textContent = origColor.toUpperCase();
+    c.transColorInputEl.value = transColor;
+    c.transColorHexEl.textContent = transColor.toUpperCase();
+  }
+
+  function ensureDisplayMenu() {
+    if (displayMenuEl) return;
+    displayMenuEl = document.createElement('div');
+    displayMenuEl.className = 'dsh-mode-menu dsh-display-menu';
+    displayMenuEl.setAttribute('role', 'dialog');
+    displayMenuEl.setAttribute('aria-label', '字幕显示设置');
+    displayMenuEl.style.display = 'none';
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'click', 'keydown'].forEach((evName) => {
+      displayMenuEl.addEventListener(evName, (e) => {
+        e.stopPropagation();
+        if (evName === 'keydown' && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          hideDisplayMenu();
+        }
+      });
+    });
+
+    const head = document.createElement('div');
+    head.className = 'dsh-disp-head';
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'dsh-disp-back';
+    backBtn.setAttribute('aria-label', '返回');
+    backBtn.textContent = '←';
+    backBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideDisplayMenu();
+      const target = (lastModeMenuAnchor && lastModeMenuAnchor.isConnected) ? lastModeMenuAnchor : translateBtnEl;
+      if (target) showModeMenu(target);
+    });
+    const titleEl = document.createElement('span');
+    titleEl.className = 'dsh-disp-title';
+    titleEl.textContent = '字幕显示';
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'dsh-disp-reset';
+    resetBtn.textContent = '恢复默认';
+    head.append(backBtn, titleEl, resetBtn);
+
+    const mkToggle = (labelText) => {
+      const chip = document.createElement('label');
+      chip.className = 'dsh-disp-toggle-chip';
+      const lbl = document.createElement('span');
+      lbl.className = 'dsh-disp-toggle-label';
+      lbl.textContent = labelText;
+      const sw = document.createElement('span');
+      sw.className = 'dsh-disp-switch';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      const slider = document.createElement('span');
+      slider.className = 'dsh-disp-slider';
+      sw.append(input, slider);
+      chip.append(lbl, sw);
+      return { chip, input };
+    };
+    const toggleGrid = document.createElement('div');
+    toggleGrid.className = 'dsh-disp-toggle-grid';
+    const origToggle = mkToggle('显示原文');
+    const transToggle = mkToggle('显示译文');
+    toggleGrid.append(origToggle.chip, transToggle.chip);
+
+    const card = document.createElement('div');
+    card.className = 'dsh-disp-card';
+
+    const fontGroup = document.createElement('div');
+    fontGroup.className = 'dsh-disp-group';
+    const fontHead = document.createElement('div');
+    fontHead.className = 'dsh-disp-row-head';
+    const fontLabel = document.createElement('label');
+    fontLabel.className = 'dsh-disp-label';
+    fontLabel.htmlFor = 'dsh-disp-font-size';
+    fontLabel.textContent = '字号';
+    const fontSizeBadgeEl = document.createElement('span');
+    fontSizeBadgeEl.className = 'dsh-disp-badge';
+    fontHead.append(fontLabel, fontSizeBadgeEl);
+    const fontSizeRangeEl = document.createElement('input');
+    fontSizeRangeEl.type = 'range';
+    fontSizeRangeEl.id = 'dsh-disp-font-size';
+    fontSizeRangeEl.className = 'dsh-disp-range';
+    fontSizeRangeEl.min = '14';
+    fontSizeRangeEl.max = '36';
+    fontSizeRangeEl.step = '1';
+    fontGroup.append(fontHead, fontSizeRangeEl);
+
+    const opacityGroup = document.createElement('div');
+    opacityGroup.className = 'dsh-disp-group';
+    const opacityHead = document.createElement('div');
+    opacityHead.className = 'dsh-disp-row-head';
+    const opacityLabel = document.createElement('label');
+    opacityLabel.className = 'dsh-disp-label';
+    opacityLabel.htmlFor = 'dsh-disp-bg-opacity';
+    opacityLabel.textContent = '背景不透明度';
+    const bgOpacityBadgeEl = document.createElement('span');
+    bgOpacityBadgeEl.className = 'dsh-disp-badge';
+    opacityHead.append(opacityLabel, bgOpacityBadgeEl);
+    const bgOpacityRangeEl = document.createElement('input');
+    bgOpacityRangeEl.type = 'range';
+    bgOpacityRangeEl.id = 'dsh-disp-bg-opacity';
+    bgOpacityRangeEl.className = 'dsh-disp-range';
+    bgOpacityRangeEl.min = '0';
+    bgOpacityRangeEl.max = '100';
+    bgOpacityRangeEl.step = '1';
+    opacityGroup.append(opacityHead, bgOpacityRangeEl);
+
+    const offsetGroup = document.createElement('div');
+    offsetGroup.className = 'dsh-disp-group';
+    const offsetHead = document.createElement('div');
+    offsetHead.className = 'dsh-disp-row-head';
+    const offsetLabel = document.createElement('label');
+    offsetLabel.className = 'dsh-disp-label';
+    offsetLabel.htmlFor = 'dsh-disp-bottom-offset';
+    offsetLabel.textContent = '距底部偏移';
+    const offsetNumWrap = document.createElement('div');
+    offsetNumWrap.className = 'dsh-disp-num-wrap';
+    const bottomOffsetNumEl = document.createElement('input');
+    bottomOffsetNumEl.type = 'number';
+    bottomOffsetNumEl.id = 'dsh-disp-bottom-offset';
+    bottomOffsetNumEl.className = 'dsh-disp-num';
+    bottomOffsetNumEl.min = '0';
+    bottomOffsetNumEl.max = '200';
+    bottomOffsetNumEl.step = '1';
+    const offsetUnit = document.createElement('span');
+    offsetUnit.textContent = 'px';
+    offsetNumWrap.append(bottomOffsetNumEl, offsetUnit);
+    offsetHead.append(offsetLabel, offsetNumWrap);
+    const bottomOffsetRangeEl = document.createElement('input');
+    bottomOffsetRangeEl.type = 'range';
+    bottomOffsetRangeEl.className = 'dsh-disp-range';
+    bottomOffsetRangeEl.min = '0';
+    bottomOffsetRangeEl.max = '200';
+    bottomOffsetRangeEl.step = '1';
+    bottomOffsetRangeEl.setAttribute('aria-label', '距底部偏移');
+    offsetGroup.append(offsetHead, bottomOffsetRangeEl);
+    card.append(fontGroup, opacityGroup, offsetGroup);
+
+    const mkColor = (labelText) => {
+      const colorCard = document.createElement('label');
+      colorCard.className = 'dsh-disp-color-card';
+      const meta = document.createElement('span');
+      meta.className = 'dsh-disp-color-meta';
+      const lbl = document.createElement('span');
+      lbl.className = 'dsh-disp-color-label';
+      lbl.textContent = labelText;
+      const hex = document.createElement('span');
+      hex.className = 'dsh-disp-color-hex';
+      meta.append(lbl, hex);
+      const swatch = document.createElement('span');
+      swatch.className = 'dsh-disp-color-swatch';
+      const input = document.createElement('input');
+      input.type = 'color';
+      swatch.appendChild(input);
+      colorCard.append(meta, swatch);
+      return { colorCard, hex, input };
+    };
+    const colorGrid = document.createElement('div');
+    colorGrid.className = 'dsh-disp-color-grid';
+    const origColorCtrl = mkColor('原文颜色');
+    const transColorCtrl = mkColor('译文颜色');
+    colorGrid.append(origColorCtrl.colorCard, transColorCtrl.colorCard);
+
+    const hintEl = document.createElement('div');
+    hintEl.className = 'dsh-disp-hint';
+    hintEl.textContent = '调整立即生效，无需刷新视频';
+
+    displayMenuEl.append(head, toggleGrid, card, colorGrid, hintEl);
+    displayMenuControls = {
+      showOriginalEl: origToggle.input,
+      showTranslationEl: transToggle.input,
+      fontSizeRangeEl,
+      fontSizeBadgeEl,
+      bgOpacityRangeEl,
+      bgOpacityBadgeEl,
+      bottomOffsetNumEl,
+      bottomOffsetRangeEl,
+      origColorInputEl: origColorCtrl.input,
+      origColorHexEl: origColorCtrl.hex,
+      transColorInputEl: transColorCtrl.input,
+      transColorHexEl: transColorCtrl.hex
+    };
+
+    const collectDisplayPatch = () => {
+      const parsedOffset = parseInt(bottomOffsetNumEl.value, 10);
+      const bottomOffset = Number.isFinite(parsedOffset)
+        ? Math.round(clampDisplayNumber(parsedOffset, 0, 200, DEFAULTS.bottomOffset))
+        : DEFAULTS.bottomOffset;
+      return {
+        showOriginal: origToggle.input.checked,
+        showTranslation: transToggle.input.checked,
+        fontSize: Math.round(clampDisplayNumber(parseInt(fontSizeRangeEl.value, 10), 14, 36, DEFAULTS.fontSize)),
+        originalColor: normalizeDisplayColor(origColorCtrl.input.value, DEFAULTS.originalColor),
+        translationColor: normalizeDisplayColor(transColorCtrl.input.value, DEFAULTS.translationColor),
+        backgroundOpacity: clampDisplayNumber(parseInt(bgOpacityRangeEl.value, 10) / 100, 0, 1, DEFAULTS.backgroundOpacity),
+        bottomOffset
+      };
+    };
+
+    const updateLocalReadouts = (patch) => {
+      const pct = Math.round(patch.backgroundOpacity * 100);
+      fontSizeBadgeEl.textContent = patch.fontSize + 'px';
+      bgOpacityBadgeEl.textContent = pct + '%';
+      bottomOffsetRangeEl.value = String(patch.bottomOffset);
+      origColorCtrl.hex.textContent = patch.originalColor.toUpperCase();
+      transColorCtrl.hex.textContent = patch.translationColor.toUpperCase();
+    };
+
+    const commitDisplayPatch = (immediate, overridePatch) => {
+      const patch = overridePatch || collectDisplayPatch();
+      lastLocalDisplayMenuEditAt = Date.now();
+      updateLocalReadouts(patch);
+      applyingLocalDisplayMenu = true;
+      try {
+        applySettingsUpdate(Object.assign({}, settings || DEFAULTS, patch));
+      } finally {
+        applyingLocalDisplayMenu = false;
+      }
+      if (displayMenuSaveTimer) {
+        clearTimeout(displayMenuSaveTimer);
+        displayMenuSaveTimer = 0;
+      }
+      const runSave = () => {
+        saveSettings(patch).catch((err) => {
+          diag('保存字幕样式失败：' + (err && err.message ? err.message : String(err)));
+        });
+      };
+      if (immediate) {
+        runSave();
+      } else {
+        displayMenuSaveTimer = setTimeout(() => {
+          displayMenuSaveTimer = 0;
+          runSave();
+        }, 60);
+      }
+    };
+
+    origToggle.input.addEventListener('change', () => commitDisplayPatch(true));
+    transToggle.input.addEventListener('change', () => commitDisplayPatch(true));
+    fontSizeRangeEl.addEventListener('input', () => commitDisplayPatch(false));
+    bgOpacityRangeEl.addEventListener('input', () => commitDisplayPatch(false));
+    origColorCtrl.input.addEventListener('input', () => commitDisplayPatch(false));
+    transColorCtrl.input.addEventListener('input', () => commitDisplayPatch(false));
+    bottomOffsetRangeEl.addEventListener('input', () => {
+      bottomOffsetNumEl.value = bottomOffsetRangeEl.value;
+      commitDisplayPatch(false);
+    });
+    bottomOffsetNumEl.addEventListener('input', () => {
+      const parsed = parseInt(bottomOffsetNumEl.value, 10);
+      if (Number.isFinite(parsed)) {
+        const clamped = Math.round(clampDisplayNumber(parsed, 0, 200, DEFAULTS.bottomOffset));
+        bottomOffsetRangeEl.value = String(clamped);
+        commitDisplayPatch(false);
+      }
+    });
+    bottomOffsetNumEl.addEventListener('blur', () => {
+      const parsed = parseInt(bottomOffsetNumEl.value, 10);
+      const clamped = Math.round(clampDisplayNumber(parsed, 0, 200, DEFAULTS.bottomOffset));
+      bottomOffsetNumEl.value = String(clamped);
+      bottomOffsetRangeEl.value = String(clamped);
+      commitDisplayPatch(true);
+    });
+    resetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const defaultPatch = {
+        showOriginal: DEFAULTS.showOriginal,
+        showTranslation: DEFAULTS.showTranslation,
+        fontSize: DEFAULTS.fontSize,
+        originalColor: DEFAULTS.originalColor,
+        translationColor: DEFAULTS.translationColor,
+        backgroundOpacity: DEFAULTS.backgroundOpacity,
+        bottomOffset: DEFAULTS.bottomOffset
+      };
+      origToggle.input.checked = defaultPatch.showOriginal !== false;
+      transToggle.input.checked = defaultPatch.showTranslation !== false;
+      fontSizeRangeEl.value = String(defaultPatch.fontSize);
+      bgOpacityRangeEl.value = String(Math.round(defaultPatch.backgroundOpacity * 100));
+      bottomOffsetNumEl.value = String(defaultPatch.bottomOffset);
+      bottomOffsetRangeEl.value = String(defaultPatch.bottomOffset);
+      origColorCtrl.input.value = defaultPatch.originalColor;
+      transColorCtrl.input.value = defaultPatch.translationColor;
+      commitDisplayPatch(true, defaultPatch);
+    });
+
+    (document.body || document.documentElement).appendChild(displayMenuEl);
+    syncDisplayMenuFromSettings(true);
+  }
+
+  function showDisplayMenu(anchor) {
+    if (!displayMenuEl) ensureDisplayMenu();
+    if (!displayMenuEl) return;
+    const rectTarget = anchor || lastModeMenuAnchor || translateBtnEl;
+    let r = rectTarget && typeof rectTarget.getBoundingClientRect === 'function'
+      ? rectTarget.getBoundingClientRect()
+      : null;
+    if ((!r || (r.width === 0 && r.height === 0)) && lastModeMenuAnchor && typeof lastModeMenuAnchor.getBoundingClientRect === 'function') {
+      r = lastModeMenuAnchor.getBoundingClientRect();
+    }
+    if (!r) return;
+    hideEngineMenu();
+    hideModeMenu();
+    syncDisplayMenuFromSettings(true);
+    displayMenuEl.style.visibility = 'hidden';
+    displayMenuEl.style.display = 'block';
+    const mw = displayMenuEl.offsetWidth || 288;
+    const mh = displayMenuEl.offsetHeight || 420;
+    const openUp = r.bottom + 8 + mh > window.innerHeight - 8 && r.top > mh + 16;
+    displayMenuEl.style.position = 'fixed';
+    displayMenuEl.style.bottom = 'auto';
+    displayMenuEl.style.top = Math.round(
+      openUp ? Math.max(8, r.top - mh - 8) : Math.max(8, Math.min(window.innerHeight - mh - 8, r.bottom + 8))
+    ) + 'px';
+    displayMenuEl.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))) + 'px';
+    displayMenuEl.style.visibility = '';
+    if (lastModeMenuAnchor === stageModeBtnEl && stageModeBtnEl) {
+      stageModeBtnEl.classList.add('is-open');
+      stageModeBtnEl.setAttribute('aria-expanded', 'true');
     }
   }
 
@@ -465,9 +1074,11 @@
     stageModeBtnEl.append(stageModeIconEl, stageModeLabelEl, chevronEl);
     stageModeBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      const isOpen = modeMenuEl && modeMenuEl.style.display !== 'none' && stageModeBtnEl.classList.contains('is-open');
+      const isOpen = (modeMenuEl && modeMenuEl.style.display !== 'none' && stageModeBtnEl.classList.contains('is-open')) ||
+        (displayMenuEl && displayMenuEl.style.display !== 'none');
       if (isOpen) {
         hideModeMenu();
+        hideDisplayMenu();
         return;
       }
       showModeMenu(stageModeBtnEl);
@@ -554,8 +1165,9 @@
     });
     translateBtnEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      const open = modeMenuEl && modeMenuEl.style.display !== 'none';
-      if (open) { hideModeMenu(); return; }
+      const open = (modeMenuEl && modeMenuEl.style.display !== 'none') ||
+        (displayMenuEl && displayMenuEl.style.display !== 'none');
+      if (open) { hideModeMenu(); hideDisplayMenu(); return; }
       showModeMenu(translateBtnEl);
     });
 
@@ -588,8 +1200,9 @@
     overlayOffsetTarget = null;
     overlayOffsetChrome = null;
     if (overlayOffsetRaf) { cancelAnimationFrame(overlayOffsetRaf); overlayOffsetRaf = 0; }
+    if (displayMenuSaveTimer) { clearTimeout(displayMenuSaveTimer); displayMenuSaveTimer = 0; }
     restorePageLayout();
-    [translateBtnEl, modeMenuEl, engineMenuEl, stageModeBtnEl, stageEl, bottomEl, diagEl, speedPanelEl].forEach((el) => {
+    [translateBtnEl, modeMenuEl, displayMenuEl, engineMenuEl, stageModeBtnEl, stageEl, bottomEl, diagEl, speedPanelEl].forEach((el) => {
       if (el && el.isConnected) el.remove();
     });
     document.documentElement.classList.remove(
@@ -603,8 +1216,13 @@
     document.documentElement.style.removeProperty('--dsh-stage-height');
     translateBtnEl = null;
     modeMenuEl = null;
+    displayMenuEl = null;
+    displayMenuControls = null;
     engineMenuEl = null;
     modeMenuProviderDescEl = null;
+    modeMenuDisplayDescEl = null;
+    lastModeMenuAnchor = null;
+    lastLocalDisplayMenuEditAt = 0;
     lastOverlayControlsBottom = '';
     stageModeBtnEl = null;
     stageModeIconEl = null;
@@ -1251,11 +1869,87 @@
     stageEl.appendChild(speedPanelEl);
   }
 
+  function clampDisplayNumber(val, min, max, fallback) {
+    if (typeof clampNumber === 'function') return clampNumber(val, min, max, fallback);
+    const num = Number(val);
+    return Number.isFinite(num) ? Math.min(max, Math.max(min, num)) : fallback;
+  }
+
+  function normalizeDisplayColor(val, fallback) {
+    const re = (typeof HEX_COLOR_RE !== 'undefined' && HEX_COLOR_RE instanceof RegExp)
+      ? HEX_COLOR_RE
+      : /^#[0-9a-f]{6}$/i;
+    return typeof val === 'string' && re.test(val) ? val : fallback;
+  }
+
+  function applyDisplayCssVars(el, s) {
+    if (!el || !el.style) return;
+    const base = s || DEFAULTS;
+    const fontSize = Math.round(clampDisplayNumber(base.fontSize, 14, 36, DEFAULTS.fontSize));
+    const origColor = normalizeDisplayColor(base.originalColor, DEFAULTS.originalColor);
+    const transColor = normalizeDisplayColor(base.translationColor, DEFAULTS.translationColor);
+    const bgOpacity = clampDisplayNumber(base.backgroundOpacity, 0, 1, DEFAULTS.backgroundOpacity);
+    const bottomOffset = Math.round(clampDisplayNumber(base.bottomOffset, 0, 200, DEFAULTS.bottomOffset));
+    el.style.setProperty('--dsh-font-size', fontSize + 'px');
+    el.style.setProperty('--dsh-orig-color', origColor);
+    el.style.setProperty('--dsh-trans-color', transColor);
+    el.style.setProperty('--dsh-cap-bg', `rgba(12, 12, 14, ${bgOpacity})`);
+    el.style.setProperty('--dsh-bottom-offset', bottomOffset + 'px');
+    if (el.classList) {
+      el.classList.toggle('no-bg', bgOpacity <= 0.01);
+    }
+  }
+
+  function syncListVisibility() {
+    if (mode === 'learning' || !itemEls || !itemEls.length) return;
+    const showOrig = settings.showOriginal !== false;
+    const showTrans = settings.showTranslation !== false;
+    let missingNode = false;
+    for (let i = 0; i < itemEls.length; i++) {
+      const item = itemEls[i];
+      if (!item || typeof item.querySelector !== 'function') continue;
+      const origEl = item.querySelector('.dsh-original');
+      const transEl = item.querySelector('.dsh-translation');
+      if (showOrig && !origEl) { missingNode = true; break; }
+      if (showTrans && !transEl) { missingNode = true; break; }
+      if (origEl) origEl.style.display = showOrig ? '' : 'none';
+      if (transEl) transEl.style.display = showTrans ? '' : 'none';
+    }
+    if (missingNode) {
+      buildList();
+    }
+  }
+
+  function syncBottomVisibilityOnly() {
+    if (!bottomEl) return;
+    const cfg = settings || DEFAULTS;
+    const showOrigPref = cfg.showOriginal !== false;
+    const showTransPref = cfg.showTranslation !== false;
+    if (bottomOrigEl) bottomOrigEl.style.display = showOrigPref ? '' : 'none';
+    if (bottomTransEl) bottomTransEl.style.display = showTransPref ? '' : 'none';
+    const idx = currentSentenceIndex();
+    const s = idx >= 0 ? sentences[idx] : null;
+    if (s) {
+      const hasOrig = showOrigPref && !!String(s.text || '').trim();
+      const hasTrans = showTransPref && (transCache.has(s.key) || translating.has(s.key));
+      if (bottomEl.classList) bottomEl.classList.toggle('is-empty', !hasOrig && !hasTrans);
+    }
+  }
+
   function applyBottomStyles() {
     if (!bottomEl) return;
     const s = settings || DEFAULTS;
     bottomEl.classList.remove('learning');
-    bottomEl.style.setProperty('--dsh-font-size', (s.fontSize || 21) + 'px');
+    applyDisplayCssVars(bottomEl, s);
+    if (bottomOrigEl && bottomOrigEl.style) {
+      const origColor = normalizeDisplayColor(s.originalColor, DEFAULTS.originalColor);
+      const defaultOrig = String(DEFAULTS.originalColor || '#e8e8e8').toLowerCase();
+      if (origColor.toLowerCase() !== defaultOrig) {
+        bottomOrigEl.style.setProperty('--dsh-cap-base', origColor);
+      } else {
+        bottomOrigEl.style.removeProperty('--dsh-cap-base');
+      }
+    }
     refreshControllers();
   }
 
@@ -1333,10 +2027,12 @@
 
   function changeFontSize(delta) {
     settings = Object.assign({}, settings || DEFAULTS);
-    settings.fontSize = Math.max(13, Math.min(28, (settings.fontSize || 21) + delta));
+    settings.fontSize = Math.max(14, Math.min(36, (settings.fontSize || 21) + delta));
     saveSettings({ fontSize: settings.fontSize });
     applyBottomStyles();
-    if (overlayEl) applyStyles();
+    if (stageEl) applyStyles();
+    if (typeof syncDisplayMenuFromSettings === 'function') syncDisplayMenuFromSettings();
+    if (typeof refreshModeMenuDisplay === 'function') refreshModeMenuDisplay();
   }
 
   function changeRate(delta) {
@@ -1569,6 +2265,12 @@
           !modeMenuEl.contains(e.target)) {
         hideModeMenu();
       }
+      if (displayMenuEl && displayMenuEl.style.display !== 'none' &&
+          (!translateBtnEl || !translateBtnEl.contains(e.target)) &&
+          (!stageModeBtnEl || !stageModeBtnEl.contains(e.target)) &&
+          !displayMenuEl.contains(e.target)) {
+        hideDisplayMenu();
+      }
       if (engineMenuEl && engineMenuEl.style.display !== 'none' &&
           (!learnEngineEl || !learnEngineEl.contains(e.target)) &&
           !engineMenuEl.contains(e.target)) {
@@ -1585,6 +2287,9 @@
       if (modeMenuEl && modeMenuEl.style.display !== 'none') {
         hideModeMenu();
       }
+      if (displayMenuEl && displayMenuEl.style.display !== 'none') {
+        hideDisplayMenu();
+      }
       if (engineMenuEl && engineMenuEl.style.display !== 'none') {
         hideEngineMenu();
       }
@@ -1593,10 +2298,26 @@
     document.addEventListener('fullscreenchange', scheduleOverlayCaptionOffsetSync);
     // 键盘快捷键（经典模式 & 学习模式通用）
     window.addEventListener('keydown', (e) => {
+      if (keyPromptEl && keyPromptEl.classList.contains('is-open')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          hideKeyPromptModal();
+        }
+        return;
+      }
+      if (displayMenuEl && displayMenuEl.style.display !== 'none' && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        hideDisplayMenu();
+        return;
+      }
       if (!enabled || mode === 'off') return;
       const el = e.target;
       const tag = (el && el.tagName) || '';
-      if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(tag) || (el && (el.isContentEditable || (el.closest && el.closest('[role="button"],[role="menu"],[role="menuitem"]'))))) return;
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(tag) || (el && (el.isContentEditable || (el.closest && el.closest('[role="button"],[role="menu"],[role="menuitem"],[role="dialog"]'))))) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key;
       const consume = () => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); };
@@ -1623,21 +2344,51 @@
   })();
 
   function applySettingsUpdate(rawSettings) {
-    const prevSig = settings ? `${settings.sourceLang || 'auto'}|${settings.targetLang}|${settings.provider}|${settings.model}` : '';
-    const safe = toPublicSettings(rawSettings || settings || {});
+    const prevSettings = settings;
+    const prevSig = prevSettings ? `${prevSettings.sourceLang || 'auto'}|${prevSettings.targetLang}|${prevSettings.provider}|${prevSettings.model}|${prevSettings.promptCacheTag || ''}` : '';
+    const prevMode = prevSettings ? (prevSettings.mode || 'off') : '';
+    const prevEnabled = prevSettings ? (prevMode !== 'off' && prevSettings.enabled !== false) : false;
+    const safe = toPublicSettings(rawSettings || prevSettings || {});
     settings = safe;
-    const nextSig = `${safe.sourceLang || 'auto'}|${safe.targetLang}|${safe.provider}|${safe.model}`;
+    const nextSig = `${safe.sourceLang || 'auto'}|${safe.targetLang}|${safe.provider}|${safe.model}|${safe.promptCacheTag || ''}`;
+    const nextMode = safe.mode || 'off';
+    const nextEnabled = nextMode !== 'off' && safe.enabled !== false;
     const langOrSourceChanged = prevSig && prevSig !== nextSig;
+    const displayOnlyChanged = Boolean(prevSettings) && !langOrSourceChanged &&
+      prevMode === nextMode && prevEnabled === nextEnabled;
+    if (displayOnlyChanged) {
+      const showOrigChanged = prevSettings.showOriginal !== safe.showOriginal;
+      const showTransChanged = prevSettings.showTranslation !== safe.showTranslation;
+      mode = nextMode;
+      enabled = nextEnabled;
+      applyBottomStyles();
+      if (stageEl) applyStyles();
+      if (enabled && sentences.length) {
+        if (showOrigChanged || showTransChanged) {
+          syncListVisibility();
+          syncBottomVisibilityOnly();
+        }
+      }
+      if (typeof syncDisplayMenuFromSettings === 'function') syncDisplayMenuFromSettings();
+      if (typeof refreshModeMenuDisplay === 'function') refreshModeMenuDisplay();
+      return;
+    }
     if (langOrSourceChanged) {
       translationGen += 1;
       transCache.clear();
       failedKeys.clear();
       retryMeta.clear();
       cooldownUntil = 0;
+      if (currentVideoId && sentences.length) {
+        const prefix = cachePrefix(currentVideoId);
+        for (let i = 0; i < sentences.length; i++) {
+          sentences[i].key = prefix + i + ':' + hashText(sentences[i].text);
+        }
+      }
       if (currentVideoId) loadCacheFor(currentVideoId);
     }
-    mode = safe.mode || 'off';
-    enabled = mode !== 'off' && safe.enabled !== false;
+    mode = nextMode;
+    enabled = nextEnabled;
     failedKeys.clear();
     retryMeta.clear();
     cooldownUntil = 0;
@@ -1670,11 +2421,13 @@
     }
     refreshStageMeta();
     refreshTranslateButton();
+    if (typeof syncDisplayMenuFromSettings === 'function') syncDisplayMenuFromSettings();
   }
 
   function wireMessages() {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local' || !changes.settings || !changes.settings.newValue) return;
+      if (Date.now() - lastLocalDisplayMenuEditAt < 400) return;
       try {
         applySettingsUpdate(changes.settings.newValue);
       } catch (e) { /* ignore */ }
@@ -1725,7 +2478,7 @@
   function applyStyles() {
     if (!stageEl) return;
     const s = settings || DEFAULTS;
-    stageEl.style.setProperty('--dsh-font-size', (s.fontSize || 22) + 'px');
+    applyDisplayCssVars(stageEl, s);
     updatePanelTitle();
   }
 
@@ -1770,7 +2523,9 @@
       restorePageLayout();
       syncTranslateButtonPlacement();
       hideModeMenu();
+      hideDisplayMenu();
       hideEngineMenu();
+      hideKeyPromptModal();
       if (stageModeBtnEl && stageModeBtnEl.parentElement) {
         stageModeBtnEl.parentElement.removeChild(stageModeBtnEl);
       }
@@ -2342,15 +3097,180 @@
     return now >= meta.nextAt;
   }
 
+  function shouldUseBatchTranslation() {
+    if (!settings || settings.batchTranslateEnabled === false) return false;
+    const prov = settings.provider;
+    return typeof isPaidProvider === 'function'
+      ? isPaidProvider(prov)
+      : Boolean(prov && prov !== 'google');
+  }
+
+  function getBatchChunkSize(firstIdx, activeIdx) {
+    const raw = settings && settings.batchSize;
+    const num = typeof raw === 'number' ? raw : Number(raw);
+    const configured = Number.isFinite(num)
+      ? Math.min(20, Math.max(4, Math.round(num)))
+      : 10;
+    if (
+      activeIdx >= 0 &&
+      firstIdx === activeIdx &&
+      sentences[activeIdx] &&
+      !transCache.has(sentences[activeIdx].key)
+    ) {
+      return Math.min(URGENT_BATCH_SIZE, configured);
+    }
+    return configured;
+  }
+
+  function getCurrentVideoTitle() {
+    try {
+      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        const el = document.querySelector('ytd-watch-metadata h1, #title h1, h1.ytd-video-primary-info-renderer');
+        const txt = el && typeof el.textContent === 'string' ? el.textContent.trim() : '';
+        if (txt) return txt.slice(0, 160);
+      }
+      if (typeof document !== 'undefined' && typeof document.title === 'string') {
+        return document.title.replace(/\s*-\s*YouTube\s*$/i, '').trim().slice(0, 160);
+      }
+    } catch (e) { /* ignore */ }
+    return '';
+  }
+
+  function buildBatchContext(startIdx) {
+    const context = {};
+    const title = getCurrentVideoTitle();
+    if (title) context.title = title;
+    const preceding = [];
+    for (let j = Math.max(0, startIdx - BATCH_CONTEXT_WINDOW); j < startIdx; j++) {
+      const prev = sentences[j];
+      if (!prev || !prev.text) continue;
+      const item = { text: prev.text.slice(0, 400) };
+      if (transCache.has(prev.key)) {
+        item.translated = String(transCache.get(prev.key)).slice(0, 400);
+      }
+      preceding.push(item);
+    }
+    if (preceding.length) context.preceding = preceding;
+    return context;
+  }
+
+  function collectContiguousBatch(firstIdx, maxCount, now) {
+    const batch = [];
+    let totalChars = 0;
+    for (let j = firstIdx; j < sentences.length && batch.length < maxCount; j++) {
+      const s = sentences[j];
+      if (!s || !canScheduleKey(s.key, now)) break;
+      const len = s.text ? s.text.length : 0;
+      if (batch.length > 0 && totalChars + len > BATCH_MAX_CHARS) break;
+      batch.push(j);
+      totalChars += len;
+    }
+    return batch;
+  }
+
+  async function translateBatchChunk(batchIndices, context) {
+    const myGen = translationGen;
+    const batchEntries = [];
+    for (const idx of batchIndices) {
+      const s = sentences[idx];
+      if (!s) continue;
+      batchEntries.push({ idx, s, key: s.key });
+    }
+    if (!batchEntries.length) return;
+    const items = batchEntries.map((entry) => ({ id: entry.idx, text: entry.s.text }));
+    for (const entry of batchEntries) {
+      translating.add(entry.key);
+      updateItemTranslation(entry.idx);
+    }
+    inflightBatches += 1;
+    try {
+      const resp = await chrome.runtime.sendMessage({
+        type: 'TRANSLATE_BATCH',
+        items,
+        context
+      });
+      if (myGen !== translationGen) return;
+      if (resp && resp.ok && Array.isArray(resp.results)) {
+        const byId = new Map();
+        for (const r of resp.results) {
+          if (!r || r.id === undefined || r.id === null) continue;
+          byId.set(Number(r.id), r);
+        }
+        const cacheEntries = [];
+        let anySuccess = false;
+        let anyFailure = false;
+        for (const entry of batchEntries) {
+          const itemRes = byId.get(entry.idx);
+          if (itemRes && itemRes.ok && typeof itemRes.translated === 'string' && itemRes.translated) {
+            retryMeta.delete(entry.key);
+            failedKeys.delete(entry.key);
+            transCache.set(entry.key, itemRes.translated);
+            cacheEntries.push([entry.key, itemRes.translated]);
+            if (bottomTransEl && lastRenderKey === entry.key) {
+              bottomTransEl.textContent = itemRes.translated;
+              bottomTransEl.classList.remove('pending');
+            }
+            anySuccess = true;
+          } else {
+            anyFailure = true;
+            recordTranslationFailure(
+              entry.key,
+              itemRes || { error: '批量翻译缺少条目结果', category: 'invalid-response' }
+            );
+          }
+        }
+        if (cacheEntries.length) persistCacheBatch(cacheEntries);
+        if (anySuccess && !anyFailure) lastTranslateError = '';
+      } else {
+        for (const entry of batchEntries) {
+          recordTranslationFailure(entry.key, resp);
+        }
+      }
+    } catch (e) {
+      if (myGen !== translationGen) return;
+      const errMsg = String((e && e.message) || e);
+      for (const entry of batchEntries) {
+        recordTranslationFailure(entry.key, errMsg);
+      }
+    } finally {
+      for (const entry of batchEntries) {
+        translating.delete(entry.key);
+      }
+      inflightBatches = Math.max(0, inflightBatches - 1);
+      if (myGen === translationGen) {
+        for (const entry of batchEntries) {
+          updateItemTranslation(entry.idx);
+        }
+        if (enabled && !document.hidden) {
+          setTimeout(() => scheduleTranslations(), 0);
+        }
+      }
+    }
+  }
+
   function scheduleTranslations() {
     if (!sentences.length || !enabled || document.hidden) return;
     const now = Date.now();
     if (now < cooldownUntil) return;
-    if (translating.size >= MAX_INFLIGHT_TRANSLATIONS) return;
     const t = currentTime();
     const idx = t >= 0 ? findActive(t) : 0;
     const visibleRange = getVisibleSentenceRange(6);
     const candidates = pickTranslationCandidateIndices(idx, visibleRange, sentences.length);
+    if (shouldUseBatchTranslation()) {
+      if (inflightBatches >= MAX_INFLIGHT_BATCHES) return;
+      for (const firstIdx of candidates) {
+        if (inflightBatches >= MAX_INFLIGHT_BATCHES) break;
+        const s = sentences[firstIdx];
+        if (!s || !canScheduleKey(s.key, now)) continue;
+        const chunkSize = getBatchChunkSize(firstIdx, idx);
+        const batch = collectContiguousBatch(firstIdx, chunkSize, now);
+        if (!batch.length) continue;
+        const context = buildBatchContext(batch[0]);
+        translateBatchChunk(batch, context);
+      }
+      return;
+    }
+    if (translating.size >= MAX_INFLIGHT_TRANSLATIONS) return;
     for (const i of candidates) {
       if (translating.size >= MAX_INFLIGHT_TRANSLATIONS) break;
       const s = sentences[i];
@@ -2423,7 +3343,8 @@
     const lang = (settings && settings.targetLang) || '简体中文';
     const prov = (settings && settings.provider) || 'google';
     const model = (settings && settings.model) || '';
-    return `${videoId}:${src}:${lang}:${prov}:${model}:`;
+    const promptTag = (settings && settings.promptCacheTag) || '';
+    return `${videoId}:${src}:${lang}:${prov}:${model}:${promptTag ? promptTag + ':' : ''}`;
   }
 
   let cacheLoadGen = 0;
@@ -2445,10 +3366,15 @@
     } catch (e) { /* ignore */ }
   }
 
-  function persistCache(key, text) {
+  function persistCacheBatch(entries) {
+    if (!entries || !entries.length) return;
     chrome.storage.local.get('transcache', (data) => {
       const c = data.transcache || {};
-      c[key] = text;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (!entry) continue;
+        c[entry[0]] = entry[1];
+      }
       const keys = Object.keys(c);
       if (keys.length > 600) {
         keys.sort();
@@ -2456,6 +3382,10 @@
       }
       chrome.storage.local.set({ transcache: c });
     });
+  }
+
+  function persistCache(key, text) {
+    persistCacheBatch([[key, text]]);
   }
 
   /* ---------------- 视频检测 / SPA 导航 ---------------- */

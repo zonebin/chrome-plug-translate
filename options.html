@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <title>设置 — YouTube 双语字幕翻译</title>
   <link rel="stylesheet" href="options.css">
+  <link rel="stylesheet" href="key-modal.css">
 </head>
 <body>
   <div class="container">
@@ -30,28 +31,48 @@
       </div>
     </section>
 
-    <section>
+    <section id="engineSection">
       <h2>翻译引擎</h2>
       <div class="field">
         <label for="provider">引擎</label>
         <select id="provider">
-          <option value="deepseek">DeepSeek</option>
-          <option value="openai">OpenAI</option>
+          <option value="deepseek">DeepSeek（需 Key）</option>
+          <option value="openai">OpenAI（需 Key）</option>
           <option value="google">Google 翻译（免费，无需 Key）</option>
           <option value="custom">自定义 (OpenAI 兼容)</option>
         </select>
       </div>
-      <div class="field">
-        <label for="apiKey">API Key</label>
-        <input type="password" id="apiKey" placeholder="sk-...">
+      <div class="field-full">
+        <div id="providerKeyBar" class="provider-key-bar"></div>
       </div>
-      <div class="field">
+      <div class="field-stack engine-paid-only" id="apiKeyRow">
+        <div class="field-head">
+          <label for="apiKey">API Key</label>
+          <a id="apiKeyLink" class="inline-link" href="#" target="_blank" rel="noopener noreferrer" hidden>获取 API Key</a>
+        </div>
+        <div class="inline-action-row">
+          <div class="input-with-eye">
+            <input type="password" id="apiKey" placeholder="sk-..." autocomplete="off" spellcheck="false">
+            <button type="button" id="toggleApiKey" class="eye-toggle-btn" aria-label="显示 API Key" aria-pressed="false"></button>
+          </div>
+          <button type="button" id="verifyKey" class="inline-btn">验证并获取模型</button>
+          <button type="button" id="clearApiKey" class="inline-btn inline-btn-ghost" hidden>清除</button>
+        </div>
+        <p id="keyStatus" class="field-status" role="status" aria-live="polite"></p>
+      </div>
+      <div class="field engine-paid-only" id="baseUrlRow">
         <label for="baseUrl">API Base URL</label>
-        <input type="text" id="baseUrl" placeholder="https://api.deepseek.com/v1">
+        <input type="text" id="baseUrl" placeholder="https://api.deepseek.com/v1" autocomplete="off" spellcheck="false">
       </div>
-      <div class="field">
+      <div class="field engine-paid-only" id="modelRow">
         <label for="model">模型名称</label>
-        <input type="text" id="model" placeholder="deepseek-chat">
+        <input type="text" id="model" placeholder="deepseek-chat" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field engine-paid-only" id="modelSelectRow">
+        <label for="modelSelect">可用模型列表</label>
+        <select id="modelSelect" disabled>
+          <option value="">点击上方按钮加载可用模型</option>
+        </select>
       </div>
       <div class="field">
         <label for="sourceLang">字幕源语言</label>
@@ -75,43 +96,73 @@
         <label for="autoFallbackToGoogle">瞬时失败时回退到 Google 翻译（不改首选）</label>
         <label class="switch"><input type="checkbox" id="autoFallbackToGoogle"><span class="slider"></span></label>
       </div>
-      <div class="field">
-        <button id="test">测试翻译</button>
-        <span class="test-result" id="testResult"></span>
+      <div class="field-stack test-box">
+        <div class="field-head">
+          <label for="testText">测试例句</label>
+        </div>
+        <textarea id="testText" rows="2" placeholder="In this video, we will build a RAG pipeline with an LLM and evaluate token usage via the API.">In this video, we will build a RAG pipeline with an LLM and evaluate token usage via the API.</textarea>
+        <p class="field-hint">修改下方提示词或保留术语后，无需先保存即可用当前草稿直接测试翻译效果。</p>
+        <div class="test-actions">
+          <button type="button" id="test">测试翻译</button>
+          <span class="test-result" id="testResult"></span>
+        </div>
       </div>
     </section>
 
     <section>
+      <h2>提示词与批量翻译</h2>
+      <div class="field-stack">
+        <div class="field-head">
+          <label for="keepTerms">保留不翻译的术语</label>
+          <span id="keepTermsCount" class="field-badge">0 个术语</span>
+        </div>
+        <textarea id="keepTerms" rows="2" maxlength="1000" placeholder="LLM, RAG, API, GPU, SDK, Transformer, token, prompt"></textarea>
+        <p class="field-hint">用逗号、分号或换行分隔；LLM 会按提示词保留原文，Google 翻译也会尝试占位符保护。</p>
+      </div>
+
+      <div class="field-stack">
+        <div class="field-head">
+          <label for="systemPrompt">自定义翻译提示词</label>
+          <div class="field-head-actions">
+            <button type="button" id="loadDefaultPrompt" class="mini-btn">填入默认模板</button>
+            <button type="button" id="resetPrompt" class="mini-btn mini-btn-ghost">恢复默认</button>
+          </div>
+        </div>
+        <textarea id="systemPrompt" rows="5" maxlength="4000" placeholder="留空则使用默认提示词模板，支持 {{targetLang}} 变量"></textarea>
+        <p class="field-hint">支持 <code>{{targetLang}}</code> 变量；留空则使用默认提示词，底层输出格式约束由扩展自动附加。</p>
+      </div>
+
+      <details class="prompt-preview">
+        <summary>查看实际发送给模型的提示词预览</summary>
+        <pre id="promptPreview"></pre>
+      </details>
+
+      <div class="field field-switch-block">
+        <div class="field-label-group">
+          <label for="batchTranslateEnabled">分批上下文翻译（仅 LLM 引擎生效）</label>
+          <span class="field-hint-inline">按块发送并附带视频标题和前文语境，提升代词与术语一致性；失败项自动回退单句。</span>
+        </div>
+        <label class="switch"><input type="checkbox" id="batchTranslateEnabled"><span class="slider"></span></label>
+      </div>
+      <div class="field" id="batchSizeRow">
+        <label for="batchSize">单批句数</label>
+        <div class="range-control">
+          <input type="range" id="batchSize" min="4" max="20" step="1">
+          <span id="batchSizeVal" class="range-val"></span>
+        </div>
+      </div>
+
+      <p class="section-note">保存后当前 YouTube / X 页面会自动失效旧缓存并按新提示词重译。</p>
+    </section>
+
+    <section>
       <h2>字幕显示</h2>
-      <div class="field">
-        <label for="showOriginal">显示原文字幕</label>
-        <label class="switch"><input type="checkbox" id="showOriginal"><span class="slider"></span></label>
-      </div>
-      <div class="field">
-        <label for="showTranslation">显示译文</label>
-        <label class="switch"><input type="checkbox" id="showTranslation"><span class="slider"></span></label>
-      </div>
-      <div class="field">
-        <label for="fontSize">字号 (px)</label>
-        <input type="range" id="fontSize" min="14" max="36" step="1">
-        <span id="fontSizeVal"></span>
-      </div>
-      <div class="field">
-        <label for="originalColor">原文颜色</label>
-        <input type="color" id="originalColor">
-      </div>
-      <div class="field">
-        <label for="translationColor">译文颜色</label>
-        <input type="color" id="translationColor">
-      </div>
-      <div class="field">
-        <label for="backgroundOpacity">背景不透明度</label>
-        <input type="range" id="backgroundOpacity" min="0" max="100" step="1">
-        <span id="backgroundOpacityVal"></span>
-      </div>
-      <div class="field">
-        <label for="bottomOffset">距底部偏移 (px)</label>
-        <input type="number" id="bottomOffset" min="0" max="200" step="1">
+      <div class="moved-note">
+        <div class="moved-note-icon" aria-hidden="true">Aa</div>
+        <div class="moved-note-body">
+          <p class="moved-note-title">已移至浏览器工具栏弹窗的「字幕显示」标签页</p>
+          <p class="moved-note-desc">点击右上角插件图标并切换到「字幕显示」，即可实时预览并调整原文/译文开关、字号（14–36px）、颜色、背景不透明度与距底部偏移，调整后立即生效，无需刷新视频。</p>
+        </div>
       </div>
     </section>
 
@@ -121,6 +172,7 @@
     </div>
   </div>
   <script src="common.js"></script>
+  <script src="key-modal.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

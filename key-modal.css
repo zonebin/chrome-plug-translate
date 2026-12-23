@@ -1,0 +1,539 @@
+/* key-modal.css — 可信扩展页（popup / options）共享 API Key 配置弹窗 */
+
+.km-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(10, 10, 12, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.18s ease, visibility 0.18s ease;
+}
+
+.km-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+}
+
+.km-dialog {
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: linear-gradient(180deg, rgba(38, 38, 42, 0.98) 0%, rgba(24, 24, 27, 0.99) 100%);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: #f0f0f2;
+  font-family: Roboto, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  transform: translateY(10px) scale(0.97);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.km-backdrop.is-open .km-dialog {
+  transform: translateY(0) scale(1);
+}
+
+.km-backdrop.is-compact {
+  padding: 8px;
+  align-items: stretch;
+}
+
+.km-dialog.is-compact {
+  max-width: none;
+  max-height: calc(100vh - 16px);
+  border-radius: 12px;
+}
+
+.km-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 12px;
+}
+
+.km-dialog.is-compact .km-header {
+  padding: 14px 14px 10px;
+}
+
+.km-title-group {
+  min-width: 0;
+  flex: 1;
+}
+
+.km-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.km-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ffc862;
+  box-shadow: 0 0 0 3px rgba(255, 200, 98, 0.18);
+  flex-shrink: 0;
+}
+
+.km-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #f7f7f8;
+}
+
+.km-dialog.is-compact .km-title {
+  font-size: 14px;
+}
+
+.km-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #ffd98a;
+  background: rgba(255, 200, 98, 0.12);
+  border: 1px solid rgba(255, 200, 98, 0.28);
+  white-space: nowrap;
+}
+
+.km-badge.is-ok {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.3);
+}
+
+.km-subtitle {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(240, 240, 242, 0.62);
+}
+
+.km-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(240, 240, 242, 0.6);
+  cursor: pointer;
+  flex-shrink: 0;
+  flex-grow: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.km-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.km-body {
+  padding: 0 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.km-dialog.is-compact .km-body {
+  padding: 0 14px 12px;
+  gap: 10px;
+}
+
+.km-meta-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.km-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.km-meta-key {
+  color: rgba(240, 240, 242, 0.5);
+  flex-shrink: 0;
+}
+
+.km-meta-val {
+  color: rgba(240, 240, 242, 0.88);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+}
+
+.km-link-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.km-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #ffc862;
+  text-decoration: none;
+  border-radius: 4px;
+  padding: 1px 2px;
+}
+
+.km-link:hover {
+  color: #ffe09e;
+  text-decoration: underline;
+}
+
+.km-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.km-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.km-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(240, 240, 242, 0.84);
+}
+
+.km-clear-btn {
+  padding: 1px 4px;
+  border: none;
+  background: transparent;
+  color: rgba(248, 113, 113, 0.85);
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 4px;
+  flex: none;
+}
+
+.km-clear-btn:hover {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.12);
+}
+
+.km-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.km-input {
+  width: 100% !important;
+  padding: 9px 11px !important;
+  border-radius: 9px !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background: rgba(14, 14, 16, 0.72) !important;
+  color: #f5f5f7 !important;
+  font-size: 13px !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.km-input.has-toggle {
+  padding-right: 38px !important;
+}
+
+.km-input::placeholder {
+  color: rgba(240, 240, 242, 0.32);
+}
+
+.km-input:focus {
+  outline: none !important;
+  border-color: #ffc862 !important;
+  box-shadow: 0 0 0 3px rgba(255, 200, 98, 0.18) !important;
+}
+
+.km-input.is-invalid {
+  border-color: #f87171 !important;
+  box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.16) !important;
+}
+
+.km-eye-btn {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(240, 240, 242, 0.56);
+  cursor: pointer;
+  flex: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.km-eye-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.km-privacy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(240, 240, 242, 0.48);
+}
+
+.km-privacy svg {
+  flex-shrink: 0;
+  color: rgba(52, 211, 153, 0.78);
+}
+
+.km-feedback {
+  min-height: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+  border: 1px solid transparent;
+}
+
+.km-feedback:empty {
+  display: none;
+}
+
+.km-feedback.is-error {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.13);
+  border-color: rgba(248, 113, 113, 0.3);
+}
+
+.km-feedback.is-success {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.13);
+  border-color: rgba(52, 211, 153, 0.3);
+}
+
+.km-feedback.is-info {
+  color: rgba(240, 240, 242, 0.8);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.km-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 20px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.km-dialog.is-compact .km-footer {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 10px 14px 14px;
+}
+
+.km-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.km-dialog.is-compact .km-footer-right {
+  display: flex;
+}
+
+.km-dialog.is-compact .km-footer-right > button {
+  flex: 1;
+}
+
+.km-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+}
+
+.km-btn:active {
+  transform: scale(0.98);
+}
+
+.km-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.km-btn-ghost {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: rgba(240, 240, 242, 0.88);
+}
+
+.km-btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.km-btn-test {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(240, 240, 242, 0.78);
+}
+
+.km-btn-test:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.km-btn-primary {
+  background: #ffc862;
+  color: #1a1a1c;
+  font-weight: 600;
+}
+
+.km-btn-primary:hover:not(:disabled) {
+  background: #ffd480;
+}
+
+.km-close:focus-visible,
+.km-eye-btn:focus-visible,
+.km-clear-btn:focus-visible,
+.km-btn:focus-visible,
+.km-link:focus-visible {
+  outline: 2px solid #ffc862;
+  outline-offset: 2px;
+}
+
+/* 供 popup / options 复用的引擎密钥状态条 */
+.provider-key-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+
+.provider-key-bar.is-missing {
+  background: rgba(255, 200, 98, 0.08);
+  border-color: rgba(255, 200, 98, 0.28);
+}
+
+.provider-key-bar.is-ready {
+  background: rgba(52, 211, 153, 0.07);
+  border-color: rgba(52, 211, 153, 0.22);
+}
+
+.provider-key-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: rgba(240, 240, 242, 0.8);
+}
+
+.provider-key-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6b7280;
+  flex-shrink: 0;
+}
+
+.provider-key-bar.is-ready .provider-key-dot {
+  background: #34d399;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.2);
+}
+
+.provider-key-bar.is-missing .provider-key-dot {
+  background: #ffc862;
+  box-shadow: 0 0 0 2px rgba(255, 200, 98, 0.22);
+}
+
+.provider-key-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-key-action {
+  padding: 4px 9px !important;
+  font-size: 11px !important;
+  font-weight: 500;
+  border-radius: 6px !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+  color: #f5f5f7 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  flex: none !important;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.provider-key-bar.is-missing .provider-key-action {
+  background: #ffc862 !important;
+  color: #1a1a1c !important;
+  border-color: transparent !important;
+  font-weight: 600;
+}
+
+.provider-key-action:hover {
+  filter: brightness(1.08);
+}
+
+.provider-key-action:focus-visible {
+  outline: 2px solid #ffc862;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .km-backdrop,
+  .km-dialog,
+  .km-btn,
+  .km-input {
+    transition: none !important;
+  }
+}

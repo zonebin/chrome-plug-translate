@@ -71,3 +71,63 @@ test('common.js accepts localhost HTTP custom endpoints and serializes concurren
   assert.equal(final.autoFallbackToGoogle, true);
   assert.equal(final.settingsRev, 3);
 });
+
+test('common.js isolates per-provider API keys, migrates legacy key, and never leaks secrets', async () => {
+  const { ctx } = loadCommon({ styleRev: 3, provider: 'deepseek', apiKey: 'sk-legacy-deepseek' });
+  const initial = await ctx.getSettings();
+  assert.equal(initial.apiKeys.deepseek, 'sk-legacy-deepseek');
+  assert.equal(initial.apiKeys.openai, '');
+  assert.equal(ctx.isPaidProvider('google'), false);
+  assert.equal(ctx.isPaidProvider('deepseek'), true);
+  assert.equal(ctx.isPaidProvider('openai'), true);
+  assert.equal(ctx.isPaidProvider('custom'), true);
+
+  // Switching to OpenAI must NOT inherit DeepSeek's key
+  const switched = await ctx.saveSettings({ provider: 'openai' });
+  assert.equal(switched.provider, 'openai');
+  assert.equal(switched.apiKey, '');
+  assert.equal(switched.apiKeys.deepseek, 'sk-legacy-deepseek');
+  assert.equal(switched.apiKeys.openai, '');
+
+  const pubOpenai = await ctx.getPublicSettings();
+  assert.equal('apiKey' in pubOpenai, false);
+  assert.equal('apiKeys' in pubOpenai, false);
+  assert.equal(pubOpenai.hasApiKey, false);
+  assert.deepEqual({ ...pubOpenai.configuredProviders }, {
+    deepseek: true,
+    openai: false,
+    custom: false
+  });
+  assert.equal(ctx.hasProviderKey(pubOpenai, 'deepseek'), true);
+  assert.equal(ctx.hasProviderKey(pubOpenai, 'openai'), false);
+  assert.equal(ctx.hasProviderKey(pubOpenai, 'google'), true);
+
+  // Saving OpenAI key preserves DeepSeek key
+  const withOpenai = await ctx.saveSettings({ provider: 'openai', apiKey: 'sk-openai-1' });
+  assert.equal(withOpenai.apiKey, 'sk-openai-1');
+  assert.equal(withOpenai.apiKeys.deepseek, 'sk-legacy-deepseek');
+
+  // Clearing DeepSeek key must NOT resurrect it or disturb OpenAI key
+  const cleared = await ctx.saveSettings({ provider: 'deepseek', apiKey: '' });
+  assert.equal(cleared.apiKey, '');
+  assert.equal(cleared.apiKeys.deepseek, '');
+  assert.equal(cleared.apiKeys.openai, 'sk-openai-1');
+
+  // Switching to custom must not inherit preset URL, and custom URL survives google round-trip
+  const firstCustom = await ctx.saveSettings({ provider: 'custom' });
+  assert.equal(firstCustom.baseUrl, '');
+  assert.equal(ctx.isPresetBaseUrl('https://api.deepseek.com/v1'), true);
+  assert.equal(ctx.isPresetBaseUrl('https://my-proxy.example/v1'), false);
+
+  await ctx.saveSettings({
+    provider: 'custom',
+    baseUrl: 'https://my-proxy.example/v1',
+    model: 'my-model',
+    apiKey: 'sk-custom-1'
+  });
+  await ctx.saveSettings({ provider: 'google' });
+  const backToCustom = await ctx.saveSettings({ provider: 'custom' });
+  assert.equal(backToCustom.baseUrl, 'https://my-proxy.example/v1');
+  assert.equal(backToCustom.model, 'my-model');
+  assert.equal(backToCustom.apiKey, 'sk-custom-1');
+});

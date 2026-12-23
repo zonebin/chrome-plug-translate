@@ -19,6 +19,7 @@
   const MAX_TEXT_LENGTH = 12000;
   const REQUEST_CHUNK_LENGTH = 1800;
   const MAX_CACHE_ENTRIES = 200;
+  const DEFAULT_KEEP_TERMS = 'LLM, RAG, API, GPU, SDK, Transformer, token, prompt';
 
   let settings = null;
   let watching = false;
@@ -35,19 +36,48 @@
     scanArticle();
   });
 
+  function normalizeKeepTermsText(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw
+      .split(/[,，;\n；]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .slice(0, 60)
+      .join(', ');
+  }
+
+  function shortStableHash(text) {
+    const str = String(text || '');
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
   function sanitizePublicSettings(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
+    const systemPrompt = typeof src.systemPrompt === 'string' ? src.systemPrompt.trim() : '';
+    const keepTerms = src.keepTerms === undefined
+      ? DEFAULT_KEEP_TERMS
+      : normalizeKeepTermsText(src.keepTerms);
+    const defaultKeepNorm = normalizeKeepTermsText(DEFAULT_KEEP_TERMS);
+    const promptHash = (systemPrompt || keepTerms !== defaultKeepNorm)
+      ? 'p' + shortStableHash(`${systemPrompt}\n${keepTerms}`)
+      : '';
     return {
       xArticleAutoTranslate: Boolean(src.xArticleAutoTranslate),
       targetLang: typeof src.targetLang === 'string' && src.targetLang ? src.targetLang : '简体中文',
       provider: typeof src.provider === 'string' && src.provider ? src.provider : 'google',
-      model: typeof src.model === 'string' ? src.model : ''
+      model: typeof src.model === 'string' ? src.model : '',
+      promptHash
     };
   }
 
   function settingsSignature(s) {
     if (!s) return '';
-    return `${s.targetLang}|${s.provider}|${s.model}`;
+    return `${s.targetLang}|${s.provider}|${s.model}|${s.promptHash || ''}`;
   }
 
   function makeCacheKey(text, s) {
